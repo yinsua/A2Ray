@@ -23,7 +23,23 @@ public sealed class BlacklistRule
         if (value.Contains('/', StringComparison.Ordinal))
         {
             var parts = value.Split('/');
-            return new BlacklistRule(value, "cidr", IPAddress.Parse(parts[0]), int.Parse(parts[1]));
+            if (parts.Length != 2 || !IPAddress.TryParse(parts[0], out var network))
+            {
+                throw new ArgumentException($"Invalid CIDR rule '{value}': expected an address and one prefix length.", nameof(raw));
+            }
+
+            if (!int.TryParse(parts[1], out var prefixLength))
+            {
+                throw new ArgumentException($"Invalid CIDR rule '{value}': prefix length must be a number.", nameof(raw));
+            }
+
+            var maxPrefixLength = network.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128;
+            if (prefixLength < 0 || prefixLength > maxPrefixLength)
+            {
+                throw new ArgumentException($"Invalid CIDR rule '{value}': prefix length must be between 0 and {maxPrefixLength} for this address family.", nameof(raw));
+            }
+
+            return new BlacklistRule(value, "cidr", network, prefixLength);
         }
 
         if (IPAddress.TryParse(value, out var ip))
