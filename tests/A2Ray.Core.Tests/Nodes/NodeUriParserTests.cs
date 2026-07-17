@@ -73,4 +73,12 @@ public sealed class NodeUriParserTests
         Assert.Equal(8388, node.Port);
         Assert.Equal("Singapore", node.Name);
     }
+
+    [Fact]
+    public void ParseVlessUriWithPortZero_ThrowsFormatException()
+    {
+        Assert.Throws<FormatException>(() => NodeUriParser.Parse(
+            "vless://user@example.com:0#US",
+            "sub-1"));
+    }
 }

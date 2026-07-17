@@ -33,4 +33,30 @@ public sealed class SubscriptionParserTests
 
         Assert.Single(nodes);
     }
+
+    [Fact]
+    public void ParseNodes_SkipsMalformedVmessAndParsesFollowingValidNode()
+    {
+        var malformedPayload = Convert.ToBase64String(Encoding.UTF8.GetBytes(
+            "{\"add\":123,\"port\":\"443\"}"));
+        var links = string.Join('\n',
+            $"vmess://{malformedPayload}",
+            "vless://user@example.com:443#US");
+
+        var nodes = SubscriptionParser.ParseNodes(links, "sub-1");
+
+        var node = Assert.Single(nodes);
+        Assert.Equal(ProxyProtocol.Vless, node.Protocol);
+        Assert.Equal("example.com", node.Host);
+    }
+
+    [Fact]
+    public void ParseNodes_SkipsUriLinkWithPortZero()
+    {
+        var nodes = SubscriptionParser.ParseNodes(
+            "vless://user@example.com:0#US",
+            "sub-1");
+
+        Assert.Empty(nodes);
+    }
 }

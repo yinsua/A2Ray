@@ -32,7 +32,7 @@ public static class NodeUriParser
 
         if (!Uri.TryCreate(trimmedLink, UriKind.Absolute, out var uri)
             || string.IsNullOrWhiteSpace(uri.Host)
-            || uri.Port < 0)
+            || uri.Port is < 1 or > 65535)
         {
             return protocol switch
             {
@@ -82,6 +82,10 @@ public static class NodeUriParser
         catch (KeyNotFoundException exception)
         {
             throw new FormatException("VMess payload must include host and port.", exception);
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new FormatException("VMess payload contains invalid field types.", exception);
         }
     }
 
