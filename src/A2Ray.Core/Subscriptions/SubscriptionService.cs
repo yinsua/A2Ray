@@ -29,7 +29,7 @@ public sealed class SubscriptionService
                     false,
                     subscription with
                     {
-                        StatusMessage = $"HTTP {(int)response.StatusCode} {response.ReasonPhrase}",
+                        StatusMessage = $"HTTP {(int)response.StatusCode}",
                         LastUpdatedAt = DateTimeOffset.UtcNow
                     },
                     Array.Empty<ProxyNode>());
@@ -47,14 +47,25 @@ public sealed class SubscriptionService
                 },
                 nodes);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (HttpRequestException) when (!cancellationToken.IsCancellationRequested)
         {
             return new SubscriptionUpdateResult(
                 false,
                 subscription with
                 {
                     LastUpdatedAt = DateTimeOffset.UtcNow,
-                    StatusMessage = ex.Message
+                    StatusMessage = "Request failed"
+                },
+                Array.Empty<ProxyNode>());
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new SubscriptionUpdateResult(
+                false,
+                subscription with
+                {
+                    LastUpdatedAt = DateTimeOffset.UtcNow,
+                    StatusMessage = "Request failed"
                 },
                 Array.Empty<ProxyNode>());
         }
