@@ -8,12 +8,22 @@ public sealed class ProxyCoreProcessRunner : IProxyCoreRunner
 {
     private readonly string _coreExePath;
     private readonly string _configPath;
+    private readonly Func<ProcessStartInfo, Process?> _startProcess;
     private Process? _process;
 
     public ProxyCoreProcessRunner(string coreExePath, string configPath)
+        : this(coreExePath, configPath, Process.Start)
+    {
+    }
+
+    internal ProxyCoreProcessRunner(
+        string coreExePath,
+        string configPath,
+        Func<ProcessStartInfo, Process?> startProcess)
     {
         _coreExePath = coreExePath;
         _configPath = configPath;
+        _startProcess = startProcess;
     }
 
     public async Task StartAsync(ProxyNode node, AppSettings settings, CancellationToken cancellationToken)
@@ -28,7 +38,7 @@ public sealed class ProxyCoreProcessRunner : IProxyCoreRunner
 
         await File.WriteAllTextAsync(_configPath, config, cancellationToken);
 
-        _process = Process.Start(new ProcessStartInfo
+        _process = _startProcess(new ProcessStartInfo
         {
             FileName = _coreExePath,
             Arguments = $"-config \"{_configPath}\"",
@@ -40,25 +50,18 @@ public sealed class ProxyCoreProcessRunner : IProxyCoreRunner
     public async Task StopAsync(CancellationToken cancellationToken)
     {
         var process = _process;
-        _process = null;
-
         if (process is null)
         {
             return;
         }
 
-        try
+        if (!process.HasExited)
         {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
+            process.Kill(entireProcessTree: true);
+        }
 
-            await process.WaitForExitAsync(cancellationToken);
-        }
-        finally
-        {
-            process.Dispose();
-        }
+        await process.WaitForExitAsync(CancellationToken.None);
+        _process = null;
+        process.Dispose();
     }
 }

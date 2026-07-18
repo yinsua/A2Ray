@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using A2Ray.Core.Nodes;
 using A2Ray.Core.Persistence;
@@ -69,12 +70,15 @@ public static class CoreConfigRenderer
             RouteMode.Blacklist => new
             {
                 domainStrategy = "AsIs",
-                rules = routing.UserBlacklistRules.Select(rule => new
-                {
-                    type = "field",
-                    outboundTag = "proxy",
-                    domain = new[] { rule }
-                }).ToArray()
+                rules = routing.UserBlacklistRules
+                    .Select(RenderBlacklistRule)
+                    .Append(new Dictionary<string, object?>
+                    {
+                        ["type"] = "field",
+                        ["outboundTag"] = "direct",
+                        ["network"] = "tcp,udp"
+                    })
+                    .ToArray()
             },
             _ => new
             {
@@ -86,5 +90,28 @@ public static class CoreConfigRenderer
                 }
             }
         };
+    }
+
+    private static Dictionary<string, object?> RenderBlacklistRule(string rule)
+    {
+        var field = IsIpRule(rule) ? "ip" : "domain";
+        return new Dictionary<string, object?>
+        {
+            ["type"] = "field",
+            ["outboundTag"] = "proxy",
+            [field] = new[] { rule }
+        };
+    }
+
+    private static bool IsIpRule(string rule)
+    {
+        var value = rule.Trim();
+        if (IPAddress.TryParse(value, out _))
+        {
+            return true;
+        }
+
+        var slashIndex = value.LastIndexOf('/');
+        return slashIndex > 0 && IPAddress.TryParse(value[..slashIndex], out _);
     }
 }
