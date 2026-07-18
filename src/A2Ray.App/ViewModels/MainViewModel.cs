@@ -275,8 +275,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
             return 0;
         }
 
+        var cachedNodesBySubscription = _state.Nodes
+            .GroupBy(node => node.SubscriptionId)
+            .ToDictionary(group => group.Key, group => group.ToList());
         var updatedSubscriptions = new List<Subscription>();
         var updatedNodes = new List<A2Ray.Core.Nodes.ProxyNode>();
+        var refreshedNodeCount = 0;
 
         foreach (var subscription in _state.Subscriptions)
         {
@@ -285,6 +289,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
             if (result.Success)
             {
                 updatedNodes.AddRange(result.Nodes);
+                refreshedNodeCount += result.Nodes.Count;
+            }
+            else if (preserveCachedNodesOnFailure
+                && cachedNodesBySubscription.TryGetValue(subscription.Id, out var cachedNodes))
+            {
+                updatedNodes.AddRange(cachedNodes);
             }
         }
 
@@ -301,16 +311,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
         await _stateStore.SaveAsync(_state, cancellationToken).ConfigureAwait(false);
         LoadState(_state);
 
-        if (updatedNodes.Count > 0)
+        if (refreshedNodeCount > 0)
         {
-            StatusText = $"订阅更新成功：{updatedNodes.Count} 个节点";
+            StatusText = $"订阅更新成功：{refreshedNodeCount} 个节点";
         }
         else
         {
             StatusText = "订阅更新失败，继续使用缓存节点";
         }
 
-        return updatedNodes.Count;
+        return refreshedNodeCount;
     }
 
     private async Task ConnectFirstAvailableNodeAsync()
@@ -359,8 +369,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
         if (activeNode is not null)
         {
             await _proxyCoreRunner.StartAsync(activeNode, _state.Settings, cancellationToken).ConfigureAwait(false);
-            ApplySystemProxy(_state.Settings.SystemProxyMode);
         }
+
+        ApplySystemProxyForSettings(activeNode is not null);
 
         LoadState(_state);
         if (previousInterval != _state.Settings.HealthCheck.Interval)
@@ -388,6 +399,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         _systemProxyManager.Apply(mode, httpPort: 10809);
         _appAppliedAutoProxy = mode == SystemProxyMode.AutoConfigure;
+    }
+
+    private void ApplySystemProxyForSettings(bool hasActiveNode)
+    {
+        if (_state.Settings.SystemProxyMode == SystemProxyMode.AutoConfigure && !hasActiveNode)
+        {
+            return;
+        }
+
+        ApplySystemProxy(_state.Settings.SystemProxyMode);
     }
 
     private async Task RunExclusiveAsync(Func<Task> operation)

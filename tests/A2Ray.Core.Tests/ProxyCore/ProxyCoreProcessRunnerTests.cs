@@ -29,7 +29,7 @@ public sealed class ProxyCoreProcessRunnerTests
     }
 
     [Fact]
-    public async Task StartAsync_RestartsLiveProcessAndStopCompletesAfterCancellation()
+    public async Task StartAsync_RestartsLiveProcessAndStopCompletes()
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -83,10 +83,80 @@ public sealed class ProxyCoreProcessRunnerTests
             await WaitForProcessExitAsync(processIds[0]);
             Assert.True(IsProcessRunning(processIds[1]));
 
+            await runner.StopAsync(CancellationToken.None);
+            await WaitForProcessExitAsync(processIds[1]);
+        }
+        finally
+        {
+            try
+            {
+                if (runner is not null)
+                {
+                    await runner.StopAsync(CancellationToken.None);
+                }
+            }
+            finally
+            {
+                foreach (var processId in processIds)
+                {
+                    KillProcessTreeIfRunning(processId);
+                }
+
+                Directory.Delete(tempDirectory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task StopAsync_HonorsCancellationTokenWhileWaitingForExit()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var tempDirectory = Path.Combine(Path.GetTempPath(), $"a2ray-runner-{Guid.NewGuid():N}");
+        var scriptPath = Path.Combine(tempDirectory, "fake-core.cmd");
+        var markerPath = Path.Combine(tempDirectory, "started.txt");
+        var configPath = Path.Combine(tempDirectory, "config.json");
+        var processIds = new List<int>();
+        ProxyCoreProcessRunner? runner = null;
+
+        Directory.CreateDirectory(tempDirectory);
+        await File.WriteAllTextAsync(
+            scriptPath,
+            """
+            @echo off
+            echo started>>"%~1"
+            :loop
+            ping.exe -n 2 127.0.0.1 >nul
+            goto loop
+            """);
+
+        try
+        {
+            runner = new ProxyCoreProcessRunner("unused-fake-core.exe", configPath, _ =>
+            {
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
+                    Arguments = $"/d /s /c \"\"{scriptPath}\" \"{markerPath}\"\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+
+                var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start fake proxy core.");
+                processIds.Add(process.Id);
+                return process;
+            });
+            var node = new ProxyNode("1", "US", ProxyProtocol.Vless, "example.com", 443, "sub", "vless://user@example.com:443#US");
+
+            await runner.StartAsync(node, AppSettings.Defaults, CancellationToken.None);
+            await WaitForMarkerCountAsync(markerPath, expectedCount: 1);
             using var cancellationSource = new CancellationTokenSource();
             cancellationSource.Cancel();
-            await runner.StopAsync(cancellationSource.Token);
-            await WaitForProcessExitAsync(processIds[1]);
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runner.StopAsync(cancellationSource.Token));
         }
         finally
         {

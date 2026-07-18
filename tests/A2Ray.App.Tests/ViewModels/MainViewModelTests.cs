@@ -142,6 +142,39 @@ public sealed class MainViewModelTests
     }
 
     [Fact]
+    public async Task InitializeAsync_PreservesCachedNodesForFailedSubscriptionWhenAnotherSucceeds()
+    {
+        var store = CreateStore();
+        var goodSubscription = new Subscription("sub-good", "Good", new Uri("https://example.com/good"), null, "", 0);
+        var badSubscription = new Subscription("sub-bad", "Bad", new Uri("https://example.com/bad"), null, "", 0);
+        var oldGoodNode = CreateNode("old-good", "Old good") with { SubscriptionId = goodSubscription.Id };
+        var cachedBadNode = CreateNode("cached-bad", "Cached bad") with { SubscriptionId = badSubscription.Id };
+        await store.SaveAsync(
+            AppState.Empty with
+            {
+                Settings = AppSettings.Defaults with { UpdateSubscriptionsOnStart = true },
+                Subscriptions = [goodSubscription, badSubscription],
+                Nodes = [oldGoodNode, cachedBadNode]
+            },
+            CancellationToken.None);
+        using var httpClient = new HttpClient(new MappedResponseHandler(
+            new Dictionary<string, string>
+            {
+                [goodSubscription.Url.ToString()] = CreateNode("new-good", "New good").RawLink,
+                [badSubscription.Url.ToString()] = "not-a-node"
+            }));
+        using var trayNotifier = new TrayNotifier();
+        var viewModel = CreateViewModel(store, httpClient, new RecordingCoreRunner(), new RecordingRegistry(), trayNotifier);
+
+        await viewModel.InitializeAsync(CancellationToken.None);
+
+        var persisted = await store.LoadAsync(CancellationToken.None);
+        Assert.Contains(persisted.Nodes, node => node.SubscriptionId == goodSubscription.Id && node.Name == "New good");
+        Assert.Contains(persisted.Nodes, node => node.Id == cachedBadNode.Id);
+        Assert.DoesNotContain(persisted.Nodes, node => node.Id == oldGoodNode.Id);
+    }
+
+    [Fact]
     public async Task InitializeAsync_DoesNotRewriteStateWhenStartupUpdateFailsAndFallbackDisabled()
     {
         var store = CreateStore();
@@ -389,6 +422,35 @@ public sealed class MainViewModelTests
         Assert.Equal(1, coreRunner.StopCount);
         Assert.DoesNotContain(registry.Writes, write => write.SubKey == InternetSettingsKey);
         Assert.DoesNotContain(registry.Deletes, delete => delete.SubKey == InternetSettingsKey);
+    }
+
+    [Theory]
+    [InlineData(SystemProxyMode.Clear)]
+    [InlineData(SystemProxyMode.DoNotChange)]
+    public async Task ApplySettingsCommand_ClearsAppOwnedProxyWhenActiveNodeBecomesIneligible(SystemProxyMode mode)
+    {
+        var registry = new RecordingRegistry();
+        var coreRunner = new RecordingCoreRunner();
+        var node = CreateNode();
+        using var httpClient = new HttpClient(new ResponseHandler(""));
+        using var trayNotifier = new TrayNotifier();
+        var viewModel = CreateViewModel(CreateStore(), httpClient, coreRunner, registry, trayNotifier);
+        viewModel.LoadState(AppState.Empty with { Nodes = [node], ActiveNodeId = node.Id });
+        await ((RelayCommand)viewModel.ConnectCommand).ExecuteAsync();
+        viewModel.LoadState(AppState.Empty with
+        {
+            Nodes = [node with { Status = NodeStatus.Unavailable }],
+            ActiveNodeId = node.Id
+        });
+        viewModel.Settings.SystemProxyMode = mode;
+
+        await ((RelayCommand)viewModel.ApplySettingsCommand).ExecuteAsync();
+
+        Assert.Equal(1, coreRunner.StartCount);
+        Assert.Contains(registry.Writes, write =>
+            write.SubKey == InternetSettingsKey && write.Name == "ProxyEnable" && Equals(write.Value, 0));
+        Assert.Contains(registry.Deletes, delete =>
+            delete.SubKey == InternetSettingsKey && delete.Name == "ProxyServer");
     }
 
     [Fact]
@@ -698,6 +760,31 @@ public sealed class MainViewModelTests
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(_content)
+            });
+        }
+    }
+
+    private sealed class MappedResponseHandler : HttpMessageHandler
+    {
+        private readonly IReadOnlyDictionary<string, string> _contentByUrl;
+
+        public MappedResponseHandler(IReadOnlyDictionary<string, string> contentByUrl)
+        {
+            _contentByUrl = contentByUrl;
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var content = request.RequestUri is not null
+                && _contentByUrl.TryGetValue(request.RequestUri.ToString(), out var mappedContent)
+                    ? mappedContent
+                    : "";
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(content)
             });
         }
     }

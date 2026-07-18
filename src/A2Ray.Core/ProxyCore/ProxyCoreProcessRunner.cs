@@ -60,8 +60,18 @@ public sealed class ProxyCoreProcessRunner : IProxyCoreRunner
             process.Kill(entireProcessTree: true);
         }
 
-        await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
-        _process = null;
-        process.Dispose();
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (process.HasExited)
+            {
+                _process = null;
+                process.Dispose();
+            }
+        }
     }
 }
