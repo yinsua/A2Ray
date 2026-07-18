@@ -20,7 +20,12 @@ public sealed class ProxyCoreProcessRunner : IProxyCoreRunner
     {
         await StopAsync(cancellationToken);
         var config = CoreConfigRenderer.Render(node, settings, socksPort: 10808, httpPort: 10809);
-        Directory.CreateDirectory(Path.GetDirectoryName(_configPath)!);
+        var configDirectory = Path.GetDirectoryName(_configPath);
+        if (!string.IsNullOrEmpty(configDirectory))
+        {
+            Directory.CreateDirectory(configDirectory);
+        }
+
         await File.WriteAllTextAsync(_configPath, config, cancellationToken);
 
         _process = Process.Start(new ProcessStartInfo
@@ -32,15 +37,28 @@ public sealed class ProxyCoreProcessRunner : IProxyCoreRunner
         });
     }
 
-    public Task StopAsync(CancellationToken cancellationToken)
+    public async Task StopAsync(CancellationToken cancellationToken)
     {
-        if (_process is { HasExited: false })
+        var process = _process;
+        _process = null;
+
+        if (process is null)
         {
-            _process.Kill(entireProcessTree: true);
-            _process.Dispose();
+            return;
         }
 
-        _process = null;
-        return Task.CompletedTask;
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+
+            await process.WaitForExitAsync(cancellationToken);
+        }
+        finally
+        {
+            process.Dispose();
+        }
     }
 }
