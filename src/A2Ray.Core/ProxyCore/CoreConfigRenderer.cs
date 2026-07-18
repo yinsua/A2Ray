@@ -58,6 +58,10 @@ public static class CoreConfigRenderer
 
     private static object RenderRouting(RoutingOptions routing)
     {
+        var normalizedBlacklistRules = routing.UserBlacklistRules
+            .Select(rule => rule.Trim())
+            .ToArray();
+
         return routing.Mode switch
         {
             RouteMode.Global => new
@@ -70,8 +74,8 @@ public static class CoreConfigRenderer
             },
             RouteMode.Blacklist => new
             {
-                domainStrategy = routing.UserBlacklistRules.Any(IsIpRule) ? "IPOnDemand" : "AsIs",
-                rules = routing.UserBlacklistRules
+                domainStrategy = normalizedBlacklistRules.Any(IsIpRule) ? "IPOnDemand" : "AsIs",
+                rules = normalizedBlacklistRules
                     .Select(RenderBlacklistRule)
                     .Append(new Dictionary<string, object?>
                     {

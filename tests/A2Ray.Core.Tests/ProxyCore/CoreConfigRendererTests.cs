@@ -135,6 +135,26 @@ public sealed class CoreConfigRendererTests
         Assert.Equal("tcp,udp", rules[5].GetProperty("network").GetString());
     }
 
+    [Fact]
+    public void Render_BlacklistTrimsRulesBeforeClassificationAndRendering()
+    {
+        var node = new ProxyNode("1", "US", ProxyProtocol.Vless, "example.com", 443, "sub", "vless://user@example.com:443#US");
+        var settings = AppSettings.Defaults with
+        {
+            Routing = new RoutingOptions(
+                RouteMode.Blacklist,
+                new[] { " 1.2.3.4 ", " 10.0.0.0/8 ", " example.com " })
+        };
+
+        var json = CoreConfigRenderer.Render(node, settings, socksPort: 10808, httpPort: 10809);
+        using var document = JsonDocument.Parse(json);
+        var rules = document.RootElement.GetProperty("routing").GetProperty("rules");
+
+        Assert.Equal("1.2.3.4", rules[0].GetProperty("ip")[0].GetString());
+        Assert.Equal("10.0.0.0/8", rules[1].GetProperty("ip")[0].GetString());
+        Assert.Equal("full:example.com", rules[2].GetProperty("domain")[0].GetString());
+    }
+
     [Theory]
     [InlineData("1.2.3.4/33")]
     [InlineData("1.2.3.4/not-a-prefix")]

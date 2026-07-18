@@ -168,3 +168,26 @@ Full core test project:
 ```
 
 Result: Passed - Failed: 0, Passed: 50, Skipped: 0, Total: 50, Duration: 243 ms.
+
+## Final Normalization Bug Fix
+
+- Blacklist rules are now trimmed once before both IP/domain classification and Xray rendering, so padded IPv4, CIDR, and domain rules emit normalized values.
+- Added regression coverage for padded IPv4, CIDR, and domain blacklist rules.
+
+### Exact Verification Results
+
+Focused ProxyCore tests:
+
+```powershell
+& 'D:\code\A2Ray\.dotnet\dotnet.exe' test tests\A2Ray.Core.Tests\A2Ray.Core.Tests.csproj --filter "FullyQualifiedName~ProxyCore"
+```
+
+Result: Passed - Failed: 0, Passed: 14, Skipped: 0, Total: 14, Duration: 200 ms.
+
+Full core test project:
+
+```powershell
+& 'D:\code\A2Ray\.dotnet\dotnet.exe' test tests\A2Ray.Core.Tests\A2Ray.Core.Tests.csproj
+```
+
+Result: Passed - Failed: 0, Passed: 51, Skipped: 0, Total: 51, Duration: 259 ms.
