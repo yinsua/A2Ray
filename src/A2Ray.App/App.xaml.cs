@@ -4,6 +4,7 @@ using System.Windows;
 using A2Ray.App.ViewModels;
 using A2Ray.App.Windows;
 using A2Ray.Core.Health;
+using A2Ray.Core.Geo;
 using A2Ray.Core.Persistence;
 using A2Ray.Core.ProxyCore;
 using A2Ray.Core.Selection;
@@ -18,6 +19,7 @@ public partial class App : Application
     private TrayNotifier? _trayNotifier;
     private MainViewModel? _viewModel;
     private System.Windows.Threading.DispatcherTimer? _healthTimer;
+    private readonly CancellationTokenSource _lifetime = new();
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -39,17 +41,23 @@ public partial class App : Application
             proxyCoreRunner);
         var viewModel = new MainViewModel(
             store,
-            new SubscriptionService(_httpClient),
+            new SubscriptionService(
+                _httpClient,
+                new GeoLocationCache(new HttpGeoLookupService(
+                    _httpClient,
+                    ip => new Uri($"https://ipapi.co/{Uri.EscapeDataString(ip)}/json/"))),
+                new DnsHostResolver()),
             proxyCoreRunner,
             runtimeMonitor,
             new SystemProxyManager(registry),
             new StartupManager(registry),
-            _trayNotifier);
+            _trayNotifier,
+            _lifetime.Token);
         _viewModel = viewModel;
 
         try
         {
-            await viewModel.InitializeAsync(CancellationToken.None);
+            await viewModel.InitializeAsync(_lifetime.Token);
         }
         catch
         {
@@ -62,11 +70,12 @@ public partial class App : Application
         {
             Interval = viewModel.CurrentHealthInterval
         };
+        viewModel.HealthIntervalChanged += (_, _) => _healthTimer.Interval = viewModel.CurrentHealthInterval;
         _healthTimer.Tick += async (_, _) =>
         {
             try
             {
-                await viewModel.RunHealthMonitorOnceAsync(CancellationToken.None);
+                await viewModel.RunHealthMonitorOnceAsync(_lifetime.Token);
             }
             catch
             {
@@ -81,9 +90,11 @@ public partial class App : Application
         try
         {
             _healthTimer?.Stop();
+            _lifetime.Cancel();
             if (_viewModel is not null)
             {
-                _viewModel.ShutdownAsync(CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
+                using var shutdownTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                _viewModel.ShutdownAsync(shutdownTimeout.Token).ConfigureAwait(false).GetAwaiter().GetResult();
             }
         }
         catch
@@ -94,6 +105,7 @@ public partial class App : Application
         {
             try
             {
+                _lifetime.Dispose();
                 _trayNotifier?.Dispose();
             }
             catch

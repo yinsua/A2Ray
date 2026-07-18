@@ -15,6 +15,11 @@ public sealed class FailoverCoordinator
         string? currentNodeId,
         AppSettings settings)
     {
+        if (!settings.HealthCheck.AutoSwitchEnabled)
+        {
+            return new FailoverDecision(null, false, "Automatic switching is disabled.");
+        }
+
         var candidate = NodeSelector.NextCandidate(nodes, currentNodeId, settings);
         return candidate is null
             ? new FailoverDecision(null, settings.HealthCheck.AutoUpdateSubscriptionsEnabled, "No local candidate is available.")

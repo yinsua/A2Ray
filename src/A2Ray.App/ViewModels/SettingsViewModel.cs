@@ -14,6 +14,8 @@ public sealed class SettingsViewModel
 
     public RouteMode RouteMode { get; set; }
 
+    public string BlacklistRulesText { get; set; } = "";
+
     public bool HealthCheckEnabled { get; set; }
 
     public int HealthIntervalSeconds { get; set; }
@@ -28,6 +30,7 @@ public sealed class SettingsViewModel
         UpdateSubscriptionsOnStart = settings.UpdateSubscriptionsOnStart;
         SystemProxyMode = settings.SystemProxyMode;
         RouteMode = settings.Routing.Mode;
+        BlacklistRulesText = string.Join(Environment.NewLine, settings.Routing.UserBlacklistRules);
         HealthCheckEnabled = settings.HealthCheck.Enabled;
         HealthIntervalSeconds = Math.Max(1, (int)settings.HealthCheck.Interval.TotalSeconds);
         LocationRestrictionEnabled = settings.LocationRestrictionEnabled;
@@ -43,7 +46,11 @@ public sealed class SettingsViewModel
             StartWithWindows = StartWithWindows,
             UpdateSubscriptionsOnStart = UpdateSubscriptionsOnStart,
             SystemProxyMode = SystemProxyMode,
-            Routing = settings.Routing with { Mode = RouteMode },
+            Routing = settings.Routing with
+            {
+                Mode = RouteMode,
+                UserBlacklistRules = ParseLines(BlacklistRulesText)
+            },
             HealthCheck = settings.HealthCheck with
             {
                 Enabled = HealthCheckEnabled,
@@ -70,5 +77,10 @@ public sealed class SettingsViewModel
                 parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1]) ? parts[1] : null,
                 parts.Length > 2 && !string.IsNullOrWhiteSpace(parts[2]) ? parts[2] : null))
             .ToArray();
+    }
+
+    private static IReadOnlyList<string> ParseLines(string value)
+    {
+        return value.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     }
 }

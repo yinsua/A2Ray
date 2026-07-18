@@ -19,8 +19,9 @@ public static class NodeSelector
         var start = string.IsNullOrWhiteSpace(currentNodeId)
             ? -1
             : Array.FindIndex(nodes.ToArray(), node => node.Id == currentNodeId);
+        var candidateCount = start >= 0 ? nodes.Count - 1 : nodes.Count;
 
-        for (var offset = 1; offset <= nodes.Count; offset++)
+        for (var offset = 1; offset <= candidateCount; offset++)
         {
             var index = (start + offset + nodes.Count) % nodes.Count;
             var node = nodes[index];

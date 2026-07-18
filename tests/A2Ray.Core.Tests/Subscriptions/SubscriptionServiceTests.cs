@@ -1,4 +1,5 @@
 using System.Net;
+using A2Ray.Core.Geo;
 using A2Ray.Core.Subscriptions;
 using Xunit;
 
@@ -62,6 +63,41 @@ public sealed class SubscriptionServiceTests
             service.UpdateAsync(subscription, cancellationTokenSource.Token));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("not-a-node")]
+    public async Task UpdateAsync_RejectsResponsesWithoutSupportedNodes(string content)
+    {
+        var service = new SubscriptionService(new HttpClient(new FakeHandler(content)));
+        var subscription = new Subscription("sub-1", "Main", new Uri("https://example.com/sub"), null, "old", 3);
+
+        var result = await service.UpdateAsync(subscription, CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Empty(result.Nodes);
+        Assert.Equal(3, result.Subscription.NodeCount);
+        Assert.Equal("No supported nodes found", result.Subscription.StatusMessage);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_ResolvesHostAndAddsCachedGeoLocation()
+    {
+        var resolver = new FakeHostResolver("203.0.113.8");
+        var lookup = new FakeGeoLookup(new GeoLocation("US", "California", "Los Angeles"));
+        var service = new SubscriptionService(
+            new HttpClient(new FakeHandler("vless://user@example.com:443#US")),
+            new GeoLocationCache(lookup),
+            resolver);
+        var subscription = new Subscription("sub-1", "Main", new Uri("https://example.com/sub"), null, "", 0);
+
+        var result = await service.UpdateAsync(subscription, CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal("example.com", resolver.ResolvedHost);
+        Assert.Equal("203.0.113.8", lookup.LookedUpIp);
+        Assert.Equal(new GeoLocation("US", "California", "Los Angeles"), result.Nodes[0].GeoLocation);
+    }
+
     private sealed class FakeHandler : HttpMessageHandler
     {
         private readonly string _content;
@@ -99,6 +135,42 @@ public sealed class SubscriptionServiceTests
             CancellationToken cancellationToken)
         {
             return Task.FromException<HttpResponseMessage>(_exception);
+        }
+    }
+
+    private sealed class FakeHostResolver : IHostResolver
+    {
+        private readonly string? _ipAddress;
+
+        public FakeHostResolver(string? ipAddress)
+        {
+            _ipAddress = ipAddress;
+        }
+
+        public string? ResolvedHost { get; private set; }
+
+        public Task<string?> ResolveAsync(string host, CancellationToken cancellationToken)
+        {
+            ResolvedHost = host;
+            return Task.FromResult(_ipAddress);
+        }
+    }
+
+    private sealed class FakeGeoLookup : IGeoLookupService
+    {
+        private readonly GeoLocation? _location;
+
+        public FakeGeoLookup(GeoLocation? location)
+        {
+            _location = location;
+        }
+
+        public string? LookedUpIp { get; private set; }
+
+        public Task<GeoLocation?> LookupAsync(string ipAddress, CancellationToken cancellationToken)
+        {
+            LookedUpIp = ipAddress;
+            return Task.FromResult(_location);
         }
     }
 }

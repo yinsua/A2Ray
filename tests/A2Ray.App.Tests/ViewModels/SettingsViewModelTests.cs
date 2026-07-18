@@ -41,6 +41,9 @@ public sealed class SettingsViewModelTests
         Assert.Equal(45, viewModel.HealthIntervalSeconds);
         Assert.True(viewModel.LocationRestrictionEnabled);
         Assert.Equal($"US, California, Los Angeles{Environment.NewLine}JP", viewModel.AllowedLocationsText);
+        Assert.Equal(
+            $"geosite:google{Environment.NewLine}geosite:github{Environment.NewLine}geosite:telegram",
+            viewModel.BlacklistRulesText);
     }
 
     [Fact]
@@ -62,7 +65,8 @@ public sealed class SettingsViewModelTests
             HealthCheckEnabled = false,
             HealthIntervalSeconds = 90,
             LocationRestrictionEnabled = true,
-            AllowedLocationsText = $"US, California, Los Angeles{Environment.NewLine}  JP  {Environment.NewLine}"
+            AllowedLocationsText = $"US, California, Los Angeles{Environment.NewLine}  JP  {Environment.NewLine}",
+            BlacklistRulesText = $"example.com{Environment.NewLine}*.blocked.example"
         };
 
         var result = viewModel.ApplyTo(original);
@@ -82,7 +86,7 @@ public sealed class SettingsViewModelTests
         result.AllowedLocations);
         Assert.False(result.MinimizeToTrayOnStart);
         Assert.False(result.NotificationsEnabled);
-        Assert.Equal(["example.com"], result.Routing.UserBlacklistRules);
+        Assert.Equal(["example.com", "*.blocked.example"], result.Routing.UserBlacklistRules);
         Assert.False(result.HealthCheck.AutoSwitchEnabled);
     }
 }

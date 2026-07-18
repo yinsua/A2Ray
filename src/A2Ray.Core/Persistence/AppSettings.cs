@@ -29,7 +29,9 @@ public sealed record AppSettings(
         UpdateSubscriptionsOnStart: false,
         ContinueWithCachedNodesWhenStartupUpdateFails: true,
         SystemProxyMode: SystemProxyMode.AutoConfigure,
-        Routing: new RoutingOptions(RouteMode.BypassMainland, Array.Empty<string>()),
+        Routing: new RoutingOptions(
+            RouteMode.BypassMainland,
+            ["geosite:google", "geosite:github", "geosite:telegram"]),
         HealthCheck: new HealthCheckOptions(
             Enabled: true,
             Interval: TimeSpan.FromSeconds(30),

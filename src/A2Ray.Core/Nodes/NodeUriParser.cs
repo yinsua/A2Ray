@@ -30,30 +30,54 @@ public static class NodeUriParser
             _ => throw new FormatException($"Unsupported node scheme: {scheme}.")
         };
 
+        var authority = trimmedLink[(schemeSeparator + 3)..].Split(['?', '#'], 2)[0];
+        if (protocol == ProxyProtocol.Vmess && !authority.Contains('@', StringComparison.Ordinal))
+        {
+            return ParseVmessPayload(trimmedLink, subscriptionId);
+        }
+
+        if (protocol == ProxyProtocol.Shadowsocks && !authority.Contains('@', StringComparison.Ordinal))
+        {
+            return ParseLegacyShadowsocksPayload(trimmedLink, subscriptionId);
+        }
+
         if (!Uri.TryCreate(trimmedLink, UriKind.Absolute, out var uri)
             || string.IsNullOrWhiteSpace(uri.Host)
             || uri.Port is < 1 or > 65535)
         {
-            return protocol switch
-            {
-                ProxyProtocol.Vmess => ParseVmessPayload(trimmedLink, subscriptionId),
-                ProxyProtocol.Shadowsocks => ParseLegacyShadowsocksPayload(trimmedLink, subscriptionId),
-                _ => throw new FormatException("Node link must include a host and port.")
-            };
+            throw new FormatException("Node link must include a host and port.");
         }
 
         var name = string.IsNullOrWhiteSpace(uri.Fragment)
             ? $"{protocol}-{uri.Host}:{uri.Port}"
             : Uri.UnescapeDataString(uri.Fragment.TrimStart('#'));
 
-        return new ProxyNode(
-            Id: StableId(trimmedLink),
-            Name: name,
-            Protocol: protocol,
-            Host: uri.Host,
-            Port: uri.Port,
-            SubscriptionId: subscriptionId,
-            RawLink: trimmedLink);
+        var query = ParseQuery(uri.Query);
+        var credential = Uri.UnescapeDataString(uri.UserInfo);
+        string? encryption = GetQuery(query, "encryption");
+        if (protocol == ProxyProtocol.Shadowsocks)
+        {
+            (encryption, credential) = ParseShadowsocksCredential(credential);
+        }
+
+        return CreateNode(
+            trimmedLink,
+            subscriptionId,
+            protocol,
+            uri.Host,
+            uri.Port,
+            name,
+            credential,
+            encryption,
+            network: GetQuery(query, "type") ?? "tcp",
+            path: GetQuery(query, "path") ?? GetQuery(query, "serviceName"),
+            hostHeader: GetQuery(query, "host"),
+            security: GetQuery(query, "security"),
+            serverName: GetQuery(query, "sni"),
+            flow: GetQuery(query, "flow"),
+            fingerprint: GetQuery(query, "fp"),
+            publicKey: GetQuery(query, "pbk"),
+            shortId: GetQuery(query, "sid"));
     }
 
     private static ProxyNode ParseVmessPayload(string rawLink, string subscriptionId)
@@ -73,7 +97,21 @@ public static class NodeUriParser
             var name = root.TryGetProperty("ps", out var nameElement)
                 ? nameElement.GetString()
                 : null;
-            return CreateNode(rawLink, subscriptionId, ProxyProtocol.Vmess, host, port, name);
+            return CreateNode(
+                rawLink,
+                subscriptionId,
+                ProxyProtocol.Vmess,
+                host,
+                port,
+                name,
+                credential: ReadOptionalString(root, "id"),
+                encryption: ReadOptionalString(root, "scy") ?? "auto",
+                alterId: ReadOptionalInt(root, "aid"),
+                network: ReadOptionalString(root, "net") ?? "tcp",
+                path: ReadOptionalString(root, "path"),
+                hostHeader: ReadOptionalString(root, "host"),
+                security: ReadOptionalString(root, "tls"),
+                serverName: ReadOptionalString(root, "sni"));
         }
         catch (JsonException exception)
         {
@@ -100,7 +138,16 @@ public static class NodeUriParser
         }
 
         var fragment = GetFragment(rawLink);
-        return CreateNode(rawLink, subscriptionId, ProxyProtocol.Shadowsocks, host, port, fragment);
+        var (method, password) = ParseShadowsocksCredential(decoded[..separator]);
+        return CreateNode(
+            rawLink,
+            subscriptionId,
+            ProxyProtocol.Shadowsocks,
+            host,
+            port,
+            fragment,
+            credential: password,
+            encryption: method);
     }
 
     private static ProxyNode CreateNode(
@@ -109,7 +156,19 @@ public static class NodeUriParser
         ProxyProtocol protocol,
         string host,
         int port,
-        string? name)
+        string? name,
+        string? credential = null,
+        string? encryption = null,
+        int alterId = 0,
+        string network = "tcp",
+        string? path = null,
+        string? hostHeader = null,
+        string? security = null,
+        string? serverName = null,
+        string? flow = null,
+        string? fingerprint = null,
+        string? publicKey = null,
+        string? shortId = null)
     {
         return new ProxyNode(
             Id: StableId(rawLink),
@@ -118,7 +177,73 @@ public static class NodeUriParser
             Host: host,
             Port: port,
             SubscriptionId: subscriptionId,
-            RawLink: rawLink);
+            RawLink: rawLink,
+            Credential: credential,
+            Encryption: encryption,
+            AlterId: alterId,
+            Network: network,
+            Path: path,
+            HostHeader: hostHeader,
+            Security: security,
+            ServerName: serverName,
+            Flow: flow,
+            Fingerprint: fingerprint,
+            PublicKey: publicKey,
+            ShortId: shortId);
+    }
+
+    private static Dictionary<string, string> ParseQuery(string query)
+    {
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var part in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var pair = part.Split('=', 2);
+            values[Uri.UnescapeDataString(pair[0])] = pair.Length == 2
+                ? Uri.UnescapeDataString(pair[1])
+                : string.Empty;
+        }
+
+        return values;
+    }
+
+    private static string? GetQuery(IReadOnlyDictionary<string, string> query, string key)
+    {
+        return query.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value) ? value : null;
+    }
+
+    private static (string Method, string Password) ParseShadowsocksCredential(string encodedCredential)
+    {
+        var decoded = encodedCredential.Contains(':', StringComparison.Ordinal)
+            ? encodedCredential
+            : DecodeBase64(encodedCredential);
+        var separator = decoded.IndexOf(':');
+        if (separator <= 0 || separator == decoded.Length - 1)
+        {
+            throw new FormatException("Shadowsocks credentials must include a method and password.");
+        }
+
+        return (decoded[..separator], decoded[(separator + 1)..]);
+    }
+
+    private static string? ReadOptionalString(JsonElement root, string propertyName)
+    {
+        if (!root.TryGetProperty(propertyName, out var element))
+        {
+            return null;
+        }
+
+        return element.ValueKind switch
+        {
+            JsonValueKind.String => element.GetString(),
+            JsonValueKind.Number => element.GetRawText(),
+            _ => null
+        };
+    }
+
+    private static int ReadOptionalInt(JsonElement root, string propertyName)
+    {
+        var value = ReadOptionalString(root, propertyName);
+        return int.TryParse(value, out var parsed) ? parsed : 0;
     }
 
     private static string GetPayload(string rawLink)

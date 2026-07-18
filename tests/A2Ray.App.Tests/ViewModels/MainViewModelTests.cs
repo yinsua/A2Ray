@@ -34,7 +34,8 @@ public sealed class MainViewModelTests
         await store.SaveAsync(state, CancellationToken.None);
         using var httpClient = new HttpClient(new ResponseHandler(""));
         using var trayNotifier = new TrayNotifier();
-        var viewModel = CreateViewModel(store, httpClient, new RecordingCoreRunner(), new RecordingRegistry(), trayNotifier);
+        var registry = new RecordingRegistry();
+        var viewModel = CreateViewModel(store, httpClient, new RecordingCoreRunner(), registry, trayNotifier);
 
         await viewModel.InitializeAsync(CancellationToken.None);
 
@@ -42,6 +43,28 @@ public sealed class MainViewModelTests
         Assert.True(viewModel.Settings.StartWithWindows);
         Assert.Equal(RouteMode.Global, viewModel.Settings.RouteMode);
         Assert.Equal("JP", viewModel.Settings.AllowedLocationsText);
+        Assert.Contains(registry.Writes, write => write.Name == "A2Ray");
+    }
+
+    [Fact]
+    public async Task InitializeAsync_ReconnectsPersistedActiveNodeAndAppliesSystemProxy()
+    {
+        var store = CreateStore();
+        var node = CreateNode();
+        await store.SaveAsync(
+            AppState.Empty with { Nodes = [node], ActiveNodeId = node.Id },
+            CancellationToken.None);
+        var runner = new RecordingCoreRunner();
+        var registry = new RecordingRegistry();
+        using var httpClient = new HttpClient(new ResponseHandler(""));
+        using var trayNotifier = new TrayNotifier();
+        var viewModel = CreateViewModel(store, httpClient, runner, registry, trayNotifier);
+
+        await viewModel.InitializeAsync(CancellationToken.None);
+
+        Assert.Equal(node.Id, runner.StartedNodeId);
+        Assert.Contains(registry.Writes, write =>
+            write.SubKey == InternetSettingsKey && write.Name == "ProxyServer" && Equals(write.Value, "127.0.0.1:10809"));
     }
 
     [Fact]
@@ -177,6 +200,48 @@ public sealed class MainViewModelTests
         Assert.Contains("订阅更新失败", viewModel.StatusText, StringComparison.Ordinal);
         Assert.DoesNotContain("secret", viewModel.StatusText, StringComparison.Ordinal);
         Assert.DoesNotContain("private.example", viewModel.StatusText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RefreshCommand_EmptyResponseKeepsCachedNodes()
+    {
+        var store = CreateStore();
+        using var httpClient = new HttpClient(new ResponseHandler("not-a-node"));
+        using var trayNotifier = new TrayNotifier();
+        var viewModel = CreateViewModel(store, httpClient, new RecordingCoreRunner(), new RecordingRegistry(), trayNotifier);
+        viewModel.LoadState(AppState.Empty with { Nodes = [CreateNode()] });
+        viewModel.SubscriptionUrl = "https://example.com/sub";
+
+        await ((RelayCommand)viewModel.RefreshCommand).ExecuteAsync();
+
+        Assert.Single(viewModel.Nodes);
+        Assert.Contains("订阅更新失败", viewModel.StatusText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ApplySettingsCommand_PersistsAndReloadsActiveCore()
+    {
+        var store = CreateStore();
+        var node = CreateNode();
+        var runner = new RecordingCoreRunner();
+        using var httpClient = new HttpClient(new ResponseHandler(""));
+        using var trayNotifier = new TrayNotifier();
+        var viewModel = CreateViewModel(store, httpClient, runner, new RecordingRegistry(), trayNotifier);
+        viewModel.LoadState(AppState.Empty with { Nodes = [node], ActiveNodeId = node.Id });
+        viewModel.Settings.RouteMode = RouteMode.Blacklist;
+        viewModel.Settings.BlacklistRulesText = "example.com";
+        viewModel.Settings.HealthIntervalSeconds = 75;
+        var intervalChanged = 0;
+        viewModel.HealthIntervalChanged += (_, _) => intervalChanged++;
+
+        await ((RelayCommand)viewModel.ApplySettingsCommand).ExecuteAsync();
+
+        var persisted = await store.LoadAsync(CancellationToken.None);
+        Assert.Equal(RouteMode.Blacklist, persisted.Settings.Routing.Mode);
+        Assert.Equal(["example.com"], persisted.Settings.Routing.UserBlacklistRules);
+        Assert.Equal(TimeSpan.FromSeconds(75), persisted.Settings.HealthCheck.Interval);
+        Assert.Equal(node.Id, runner.StartedNodeId);
+        Assert.Equal(1, intervalChanged);
     }
 
     [Fact]
@@ -374,10 +439,11 @@ public sealed class MainViewModelTests
             CancellationToken.None);
         using var httpClient = new HttpClient(new ResponseHandler(CreateNode("node-2", "Updated").RawLink));
         using var trayNotifier = new TrayNotifier();
+        var coreRunner = new RecordingCoreRunner();
         var viewModel = CreateViewModel(
             store,
             httpClient,
-            new RecordingCoreRunner(),
+            coreRunner,
             new RecordingRegistry(),
             trayNotifier,
             new FakeProbe(false));
@@ -387,6 +453,7 @@ public sealed class MainViewModelTests
 
         var persisted = await store.LoadAsync(CancellationToken.None);
         Assert.Single(persisted.Nodes);
+        Assert.Equal(persisted.Nodes[0].Id, coreRunner.StartedNodeId);
         Assert.Contains("订阅更新成功", viewModel.StatusText, StringComparison.Ordinal);
     }
 
@@ -411,11 +478,12 @@ public sealed class MainViewModelTests
         var probe = new FakeProbe(false);
         var viewModel = CreateViewModel(store, httpClient, coreRunner, new RecordingRegistry(), trayNotifier, probe);
         await viewModel.InitializeAsync(CancellationToken.None);
+        var startsBeforeMonitor = coreRunner.StartCount;
 
         await viewModel.RunHealthMonitorOnceAsync(CancellationToken.None);
 
         Assert.Equal(0, probe.CallCount);
-        Assert.Equal(0, coreRunner.StartCount);
+        Assert.Equal(startsBeforeMonitor, coreRunner.StartCount);
     }
 
     [Fact]
@@ -555,17 +623,31 @@ public sealed class MainViewModelTests
 
     private class RecordingRegistry : IRegistryGateway
     {
+        private readonly Dictionary<(string SubKey, string Name), object> _values = new()
+        {
+            [(InternetSettingsKey, "ProxyEnable")] = 0
+        };
+
         public List<(string SubKey, string Name, object Value)> Writes { get; } = [];
         public List<(string SubKey, string Name)> Deletes { get; } = [];
+
+        public RegistryValue GetCurrentUserValue(string subKey, string name)
+        {
+            return _values.TryGetValue((subKey, name), out var value)
+                ? new RegistryValue(true, value)
+                : new RegistryValue(false, null);
+        }
 
         public virtual void SetCurrentUserValue(string subKey, string name, object value)
         {
             Writes.Add((subKey, name, value));
+            _values[(subKey, name)] = value;
         }
 
         public virtual void DeleteCurrentUserValue(string subKey, string name)
         {
             Deletes.Add((subKey, name));
+            _values.Remove((subKey, name));
         }
     }
 

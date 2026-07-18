@@ -44,9 +44,12 @@
                 <ComboBox ItemsSource="{Binding SystemProxyModes}" SelectedItem="{Binding Settings.SystemProxyMode}" />
                 <TextBlock Text="路由模式" Margin="0,16,0,4" />
                 <ComboBox ItemsSource="{Binding RouteModes}" SelectedItem="{Binding Settings.RouteMode}" />
+                <TextBlock Text="黑名单规则（每行一个）" Margin="0,12,0,4" />
+                <TextBox Text="{Binding Settings.BlacklistRulesText}" AcceptsReturn="True" Height="72" />
                 <CheckBox Content="限制服务器地点" IsChecked="{Binding Settings.LocationRestrictionEnabled}" Margin="0,16,0,0" />
                 <TextBlock Text="允许地点（每行一个）" Margin="0,12,0,4" />
                 <TextBox Text="{Binding Settings.AllowedLocationsText}" AcceptsReturn="True" Height="100" />
+                <Button Command="{Binding ApplySettingsCommand}" Content="应用设置" Margin="0,12,0,0" />
             </StackPanel>
         </Grid>
     </DockPanel>

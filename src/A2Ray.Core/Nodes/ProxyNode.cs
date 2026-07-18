@@ -11,4 +11,16 @@ public sealed record ProxyNode(
     string SubscriptionId,
     string RawLink,
     NodeStatus Status = NodeStatus.Unknown,
-    GeoLocation? GeoLocation = null);
+    GeoLocation? GeoLocation = null,
+    string? Credential = null,
+    string? Encryption = null,
+    int AlterId = 0,
+    string Network = "tcp",
+    string? Path = null,
+    string? HostHeader = null,
+    string? Security = null,
+    string? ServerName = null,
+    string? Flow = null,
+    string? Fingerprint = null,
+    string? PublicKey = null,
+    string? ShortId = null);

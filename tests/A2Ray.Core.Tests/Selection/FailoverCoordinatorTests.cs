@@ -47,6 +47,35 @@ public sealed class FailoverCoordinatorTests
         Assert.Null(next);
     }
 
+    [Fact]
+    public void NextCandidate_DoesNotReturnCurrentNodeAfterExhaustion()
+    {
+        var current = new ProxyNode("1", "Current", ProxyProtocol.Vless, "a.example", 443, "sub", "vless://a");
+
+        var next = NodeSelector.NextCandidate([current], currentNodeId: current.Id, AppSettings.Defaults);
+
+        Assert.Null(next);
+    }
+
+    [Fact]
+    public void DecideNext_AutoSwitchDisabledDoesNotSelectCandidateOrUpdate()
+    {
+        var settings = AppSettings.Defaults with
+        {
+            HealthCheck = AppSettings.Defaults.HealthCheck with
+            {
+                AutoSwitchEnabled = false,
+                AutoUpdateSubscriptionsEnabled = true
+            }
+        };
+        var candidate = new ProxyNode("2", "Next", ProxyProtocol.Vless, "b.example", 443, "sub", "vless://b");
+
+        var decision = new FailoverCoordinator().DecideNext([candidate], currentNodeId: null, settings);
+
+        Assert.Null(decision.Candidate);
+        Assert.False(decision.ShouldUpdateSubscriptions);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

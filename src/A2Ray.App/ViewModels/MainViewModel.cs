@@ -4,6 +4,8 @@ using System.Runtime.CompilerServices;
 using System.Windows.Input;
 using System.Windows.Threading;
 using A2Ray.App.Windows;
+using A2Ray.Core.Diagnostics;
+using A2Ray.Core.Geo;
 using A2Ray.Core.Persistence;
 using A2Ray.Core.ProxyCore;
 using A2Ray.Core.Routing;
@@ -28,6 +30,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private string _statusText = "未连接";
     private string _subscriptionUrl = "";
     private bool _appAppliedAutoProxy;
+    private readonly CancellationToken _lifetimeToken;
 
     public MainViewModel(
         JsonStateStore stateStore,
@@ -36,7 +39,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         RuntimeMonitor runtimeMonitor,
         SystemProxyManager systemProxyManager,
         StartupManager startupManager,
-        TrayNotifier trayNotifier)
+        TrayNotifier trayNotifier,
+        CancellationToken lifetimeToken = default)
     {
         _stateStore = stateStore;
         _subscriptionService = subscriptionService;
@@ -45,6 +49,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _systemProxyManager = systemProxyManager;
         _startupManager = startupManager;
         _trayNotifier = trayNotifier;
+        _lifetimeToken = lifetimeToken;
         _dispatcher = Application.Current?.Dispatcher;
         RefreshCommand = new RelayCommand(
             RefreshSubscriptionsAsync,
@@ -52,10 +57,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ConnectCommand = new RelayCommand(
             ConnectFirstAvailableNodeAsync,
             onError: _ => ReportCommandFailure("连接失败，请检查核心程序和系统设置"));
+        ApplySettingsCommand = new RelayCommand(
+            ApplySettingsAsync,
+            onError: _ => ReportCommandFailure("应用设置失败，已保留当前连接"));
         LoadState(_state);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
+    public event EventHandler? HealthIntervalChanged;
     public ObservableCollection<NodeRowViewModel> Nodes { get; } = [];
     public SettingsViewModel Settings { get; } = new();
     public Array SystemProxyModes { get; } = Enum.GetValues<SystemProxyMode>();
@@ -80,13 +89,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
         get => _statusText;
         set
         {
-            _statusText = value;
+            _statusText = LogSanitizer.Redact(value);
             RunOnUiThread(() => OnPropertyChanged());
         }
     }
 
     public ICommand RefreshCommand { get; }
     public ICommand ConnectCommand { get; }
+    public ICommand ApplySettingsCommand { get; }
     public TimeSpan CurrentHealthInterval => _state.Settings.HealthCheck.Interval;
 
     public void LoadState(AppState state)
@@ -108,12 +118,22 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         var state = await _stateStore.LoadAsync(cancellationToken).ConfigureAwait(false);
         LoadState(state);
+        _startupManager.SetEnabled(_state.Settings.StartWithWindows);
         if (_state.Settings.UpdateSubscriptionsOnStart && _state.Subscriptions.Count > 0)
         {
             await RunExclusiveAsync(() => RefreshExistingSubscriptionsAsync(
                     cancellationToken,
                     _state.Settings.ContinueWithCachedNodesWhenStartupUpdateFails))
                 .ConfigureAwait(false);
+        }
+
+
+        var activeNode = FindEligibleActiveNode();
+        if (activeNode is not null)
+        {
+            await _proxyCoreRunner.StartAsync(activeNode, _state.Settings, cancellationToken).ConfigureAwait(false);
+            ApplySystemProxy(_state.Settings.SystemProxyMode);
+            StatusText = $"已连接：{activeNode.Name}";
         }
     }
 
@@ -132,7 +152,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             {
                 if (_appAppliedAutoProxy)
                 {
-                    _systemProxyManager.Apply(SystemProxyMode.Clear, httpPort: 10809);
+                    _systemProxyManager.RestoreOwnedSettings();
                     _appAppliedAutoProxy = false;
                 }
             }
@@ -158,7 +178,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private async Task RefreshSubscriptionsAsync()
     {
-        await RunExclusiveAsync(() => RefreshSubscriptionsCoreAsync(CancellationToken.None)).ConfigureAwait(false);
+        await RunExclusiveAsync(() => RefreshSubscriptionsCoreAsync(_lifetimeToken)).ConfigureAwait(false);
     }
 
     private async Task RefreshSubscriptionsCoreAsync(CancellationToken cancellationToken)
@@ -206,11 +226,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
 
         var result = await _runtimeMonitor.RunOnceAsync(_state, cancellationToken).ConfigureAwait(false);
-        if (result.SwitchedNode)
+        if (!result.HealthAvailable)
         {
-            _state = _state with { ActiveNodeId = result.ActiveNodeId };
+            _state = _state with { ActiveNodeId = result.ActiveNodeId, Nodes = result.Nodes };
             await _stateStore.SaveAsync(_state, cancellationToken).ConfigureAwait(false);
             LoadState(_state);
+        }
+
+        if (result.SwitchedNode)
+        {
             StatusText = result.Message;
             NotifySafely(result.Message);
         }
@@ -218,18 +242,37 @@ public sealed class MainViewModel : INotifyPropertyChanged
         if (result.ShouldUpdateSubscriptions)
         {
             StatusText = "所有本地节点不可用，正在更新订阅";
-            await RefreshExistingSubscriptionsAsync(cancellationToken, preserveCachedNodesOnFailure: true)
+            var refreshedNodeCount = await RefreshExistingSubscriptionsAsync(
+                    cancellationToken,
+                    preserveCachedNodesOnFailure: true)
                 .ConfigureAwait(false);
+            if (refreshedNodeCount > 0)
+            {
+                var retry = await _runtimeMonitor.RecoverAsync(_state, cancellationToken).ConfigureAwait(false);
+                _state = _state with { ActiveNodeId = retry.ActiveNodeId, Nodes = retry.Nodes };
+                await _stateStore.SaveAsync(_state, cancellationToken).ConfigureAwait(false);
+                LoadState(_state);
+                if (retry.SwitchedNode)
+                {
+                    StatusText = $"订阅更新成功：{refreshedNodeCount} 个节点，{retry.Message}";
+                    NotifySafely(StatusText);
+                }
+                else
+                {
+                    StatusText = "自动恢复失败，需要用户处理";
+                    NotifySafely(StatusText);
+                }
+            }
         }
     }
 
-    private async Task RefreshExistingSubscriptionsAsync(
+    private async Task<int> RefreshExistingSubscriptionsAsync(
         CancellationToken cancellationToken,
         bool preserveCachedNodesOnFailure)
     {
         if (_state.Subscriptions.Count == 0)
         {
-            return;
+            return 0;
         }
 
         var updatedSubscriptions = new List<Subscription>();
@@ -247,7 +290,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         if (updatedNodes.Count == 0 && !preserveCachedNodesOnFailure)
         {
-            return;
+            return 0;
         }
 
         _state = _state with
@@ -266,11 +309,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             StatusText = "订阅更新失败，继续使用缓存节点";
         }
+
+        return updatedNodes.Count;
     }
 
     private async Task ConnectFirstAvailableNodeAsync()
     {
-        await RunExclusiveAsync(() => ConnectFirstAvailableNodeCoreAsync(CancellationToken.None)).ConfigureAwait(false);
+        await RunExclusiveAsync(() => ConnectFirstAvailableNodeCoreAsync(_lifetimeToken)).ConfigureAwait(false);
     }
 
     private async Task ConnectFirstAvailableNodeCoreAsync(CancellationToken cancellationToken)
@@ -279,7 +324,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         await _stateStore.SaveAsync(_state, cancellationToken).ConfigureAwait(false);
         _startupManager.SetEnabled(_state.Settings.StartWithWindows);
 
-        var candidate = NodeSelector.NextCandidate(_state.Nodes, _state.ActiveNodeId, _state.Settings);
+        var candidate = FindEligibleActiveNode()
+            ?? NodeSelector.NextCandidate(_state.Nodes, _state.ActiveNodeId, _state.Settings);
         if (candidate is null)
         {
             StatusText = "没有符合条件的节点";
@@ -288,21 +334,60 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
 
         await _proxyCoreRunner.StartAsync(candidate, _state.Settings, cancellationToken).ConfigureAwait(false);
-        _systemProxyManager.Apply(_state.Settings.SystemProxyMode, httpPort: 10809);
-        if (_state.Settings.SystemProxyMode == SystemProxyMode.AutoConfigure)
-        {
-            _appAppliedAutoProxy = true;
-        }
-        else if (_state.Settings.SystemProxyMode == SystemProxyMode.Clear)
-        {
-            _appAppliedAutoProxy = false;
-        }
+        ApplySystemProxy(_state.Settings.SystemProxyMode);
 
         _state = _state with { ActiveNodeId = candidate.Id };
         await _stateStore.SaveAsync(_state, cancellationToken).ConfigureAwait(false);
         LoadState(_state);
         StatusText = $"已连接：{candidate.Name}";
         NotifySafely(StatusText);
+    }
+
+    private async Task ApplySettingsAsync()
+    {
+        await RunExclusiveAsync(() => ApplySettingsCoreAsync(_lifetimeToken)).ConfigureAwait(false);
+    }
+
+    private async Task ApplySettingsCoreAsync(CancellationToken cancellationToken)
+    {
+        var previousInterval = _state.Settings.HealthCheck.Interval;
+        SyncSettingsToState();
+        await _stateStore.SaveAsync(_state, cancellationToken).ConfigureAwait(false);
+        _startupManager.SetEnabled(_state.Settings.StartWithWindows);
+
+        var activeNode = FindEligibleActiveNode();
+        if (activeNode is not null)
+        {
+            await _proxyCoreRunner.StartAsync(activeNode, _state.Settings, cancellationToken).ConfigureAwait(false);
+            ApplySystemProxy(_state.Settings.SystemProxyMode);
+        }
+
+        LoadState(_state);
+        if (previousInterval != _state.Settings.HealthCheck.Interval)
+        {
+            HealthIntervalChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        StatusText = "设置已应用";
+    }
+
+    private A2Ray.Core.Nodes.ProxyNode? FindEligibleActiveNode()
+    {
+        var activeNode = _state.Nodes.FirstOrDefault(node => node.Id == _state.ActiveNodeId);
+        return activeNode is not null
+            && activeNode.Status != A2Ray.Core.Nodes.NodeStatus.Unavailable
+            && LocationPolicy.IsAllowed(
+                activeNode.GeoLocation,
+                _state.Settings.LocationRestrictionEnabled,
+                _state.Settings.AllowedLocations)
+                ? activeNode
+                : null;
+    }
+
+    private void ApplySystemProxy(SystemProxyMode mode)
+    {
+        _systemProxyManager.Apply(mode, httpPort: 10809);
+        _appAppliedAutoProxy = mode == SystemProxyMode.AutoConfigure;
     }
 
     private async Task RunExclusiveAsync(Func<Task> operation)
@@ -337,7 +422,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         try
         {
-            _trayNotifier.Notify("A2Ray", message);
+            _trayNotifier.Notify("A2Ray", LogSanitizer.Redact(message));
         }
         catch
         {

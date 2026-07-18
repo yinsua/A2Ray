@@ -18,6 +18,9 @@ public sealed class NodeUriParserTests
         Assert.Equal(443, node.Port);
         Assert.Equal("US-California", node.Name);
         Assert.Equal("sub-1", node.SubscriptionId);
+        Assert.Equal("user-1", node.Credential);
+        Assert.Equal("tls", node.Security);
+        Assert.Equal("tcp", node.Network);
     }
 
     [Fact]
@@ -31,6 +34,8 @@ public sealed class NodeUriParserTests
         Assert.Equal("example.net", node.Host);
         Assert.Equal(8443, node.Port);
         Assert.Equal("Japan-Tokyo", node.Name);
+        Assert.Equal("password", node.Credential);
+        Assert.Equal("tls", node.Security);
     }
 
     [Fact]
@@ -44,13 +49,15 @@ public sealed class NodeUriParserTests
         Assert.Equal("example.org", node.Host);
         Assert.Equal(8388, node.Port);
         Assert.Equal("Singapore", node.Name);
+        Assert.Equal("aes-256-gcm", node.Encryption);
+        Assert.Equal("pass", node.Credential);
     }
 
     [Fact]
     public void ParseStandardVmessLink_DecodesJsonPayload()
     {
         var payload = Convert.ToBase64String(Encoding.UTF8.GetBytes(
-            "{\"ps\":\"US-California\",\"add\":\"vmess.example.com\",\"port\":\"443\"}"));
+            "{\"ps\":\"US-California\",\"add\":\"vmess.example.com\",\"port\":\"443\",\"id\":\"uuid-1\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"path\":\"/proxy\",\"host\":\"cdn.example.com\",\"tls\":\"tls\",\"sni\":\"edge.example.com\"}"));
 
         var node = NodeUriParser.Parse($"vmess://{payload}", "sub-1");
 
@@ -58,6 +65,13 @@ public sealed class NodeUriParserTests
         Assert.Equal("vmess.example.com", node.Host);
         Assert.Equal(443, node.Port);
         Assert.Equal("US-California", node.Name);
+        Assert.Equal("uuid-1", node.Credential);
+        Assert.Equal("auto", node.Encryption);
+        Assert.Equal("ws", node.Network);
+        Assert.Equal("/proxy", node.Path);
+        Assert.Equal("cdn.example.com", node.HostHeader);
+        Assert.Equal("tls", node.Security);
+        Assert.Equal("edge.example.com", node.ServerName);
     }
 
     [Fact]
@@ -72,6 +86,40 @@ public sealed class NodeUriParserTests
         Assert.Equal("example.org", node.Host);
         Assert.Equal(8388, node.Port);
         Assert.Equal("Singapore", node.Name);
+        Assert.Equal("aes-256-gcm", node.Encryption);
+        Assert.Equal("password", node.Credential);
+    }
+
+    [Fact]
+    public void ParseVlessRealityUri_CapturesTransportSecurityFields()
+    {
+        var node = NodeUriParser.Parse(
+            "vless://uuid-secret@example.com:443?encryption=none&flow=xtls-rprx-vision&type=ws&path=%2Fedge&host=cdn.example.com&security=reality&sni=server.example.com&fp=chrome&pbk=public-key&sid=short-id#Reality",
+            "sub-1");
+
+        Assert.Equal("uuid-secret", node.Credential);
+        Assert.Equal("none", node.Encryption);
+        Assert.Equal("xtls-rprx-vision", node.Flow);
+        Assert.Equal("ws", node.Network);
+        Assert.Equal("/edge", node.Path);
+        Assert.Equal("cdn.example.com", node.HostHeader);
+        Assert.Equal("reality", node.Security);
+        Assert.Equal("server.example.com", node.ServerName);
+        Assert.Equal("chrome", node.Fingerprint);
+        Assert.Equal("public-key", node.PublicKey);
+        Assert.Equal("short-id", node.ShortId);
+    }
+
+    [Fact]
+    public void ParseMalformedLink_DoesNotExposeCredentialInError()
+    {
+        const string secret = "top-secret-password";
+
+        var exception = Assert.Throws<FormatException>(() => NodeUriParser.Parse(
+            $"trojan://{secret}@example.com:0#Broken",
+            "sub-1"));
+
+        Assert.DoesNotContain(secret, exception.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]

@@ -11,30 +11,7 @@ public static class CoreConfigRenderer
 {
     public static string Render(ProxyNode node, AppSettings settings, int socksPort, int httpPort)
     {
-        var outbound = new Dictionary<string, object?>
-        {
-            ["tag"] = "proxy",
-            ["protocol"] = node.Protocol switch
-            {
-                ProxyProtocol.Shadowsocks => "shadowsocks",
-                ProxyProtocol.Trojan => "trojan",
-                ProxyProtocol.Vless => "vless",
-                ProxyProtocol.Vmess => "vmess",
-                _ => throw new InvalidOperationException("Unsupported proxy protocol.")
-            },
-            ["settings"] = new
-            {
-                vnext = new[]
-                {
-                    new
-                    {
-                        address = node.Host,
-                        port = node.Port,
-                        users = Array.Empty<object>()
-                    }
-                }
-            }
-        };
+        var outbound = RenderProxyOutbound(node);
 
         var config = new
         {
@@ -54,6 +31,143 @@ public static class CoreConfigRenderer
         };
 
         return JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    private static Dictionary<string, object?> RenderProxyOutbound(ProxyNode node)
+    {
+        var outbound = new Dictionary<string, object?>
+        {
+            ["tag"] = "proxy",
+            ["protocol"] = node.Protocol switch
+            {
+                ProxyProtocol.Shadowsocks => "shadowsocks",
+                ProxyProtocol.Trojan => "trojan",
+                ProxyProtocol.Vless => "vless",
+                ProxyProtocol.Vmess => "vmess",
+                _ => throw new InvalidOperationException("Unsupported proxy protocol.")
+            },
+            ["settings"] = RenderProtocolSettings(node)
+        };
+
+        var streamSettings = RenderStreamSettings(node);
+        if (streamSettings.Count > 0)
+        {
+            outbound["streamSettings"] = streamSettings;
+        }
+
+        return outbound;
+    }
+
+    private static object RenderProtocolSettings(ProxyNode node)
+    {
+        return node.Protocol switch
+        {
+            ProxyProtocol.Vmess => new
+            {
+                vnext = new[]
+                {
+                    new
+                    {
+                        address = node.Host,
+                        port = node.Port,
+                        users = new[]
+                        {
+                            new { id = node.Credential ?? string.Empty, alterId = node.AlterId, security = node.Encryption ?? "auto" }
+                        }
+                    }
+                }
+            },
+            ProxyProtocol.Vless => new
+            {
+                vnext = new[]
+                {
+                    new
+                    {
+                        address = node.Host,
+                        port = node.Port,
+                        users = new[]
+                        {
+                            Compact(
+                                ("id", node.Credential ?? string.Empty),
+                                ("encryption", node.Encryption ?? "none"),
+                                ("flow", node.Flow))
+                        }
+                    }
+                }
+            },
+            ProxyProtocol.Trojan => new
+            {
+                servers = new[]
+                {
+                    Compact(
+                        ("address", node.Host),
+                        ("port", node.Port),
+                        ("password", node.Credential ?? string.Empty),
+                        ("flow", node.Flow))
+                }
+            },
+            ProxyProtocol.Shadowsocks => new
+            {
+                servers = new[]
+                {
+                    Compact(
+                        ("address", node.Host),
+                        ("port", node.Port),
+                        ("method", node.Encryption ?? string.Empty),
+                        ("password", node.Credential ?? string.Empty))
+                }
+            },
+            _ => throw new InvalidOperationException("Unsupported proxy protocol.")
+        };
+    }
+
+    private static Dictionary<string, object?> RenderStreamSettings(ProxyNode node)
+    {
+        var stream = new Dictionary<string, object?>();
+        if (!string.IsNullOrWhiteSpace(node.Network) && node.Network != "tcp")
+        {
+            stream["network"] = node.Network;
+        }
+
+        if (node.Network == "ws")
+        {
+            stream["wsSettings"] = new Dictionary<string, object?>
+            {
+                ["path"] = node.Path ?? "/",
+                ["headers"] = new Dictionary<string, object?> { ["Host"] = node.HostHeader ?? string.Empty }
+            };
+        }
+        else if (node.Network == "grpc")
+        {
+            stream["grpcSettings"] = new { serviceName = node.Path ?? string.Empty };
+        }
+
+        if (!string.IsNullOrWhiteSpace(node.Security) && node.Security != "none")
+        {
+            stream["security"] = node.Security;
+            var securitySettings = Compact(
+                ("serverName", node.ServerName),
+                ("fingerprint", node.Fingerprint));
+            if (node.Security == "reality")
+            {
+                securitySettings["publicKey"] = node.PublicKey ?? string.Empty;
+                securitySettings["shortId"] = node.ShortId ?? string.Empty;
+                stream["realitySettings"] = securitySettings;
+            }
+            else
+            {
+                stream["tlsSettings"] = securitySettings;
+            }
+        }
+
+        return stream;
+    }
+
+    private static Dictionary<string, object?> Compact(params (string Key, object? Value)[] values)
+    {
+        return values
+            .Where(item => item.Value is not null)
+            .ToDictionary(item => item.Key, item => item.Value);
     }
 
     private static object RenderRouting(RoutingOptions routing)

@@ -10,6 +10,79 @@ namespace A2Ray.Core.Tests.ProxyCore;
 public sealed class CoreConfigRendererTests
 {
     [Fact]
+    public void Render_VmessUsesAuthenticatedVnextAndStreamSettings()
+    {
+        var node = new ProxyNode(
+            "1", "VMess", ProxyProtocol.Vmess, "vmess.example", 443, "sub", "vmess://secret",
+            Credential: "vmess-uuid", Encryption: "auto", AlterId: 0, Network: "ws", Path: "/proxy",
+            HostHeader: "cdn.example", Security: "tls", ServerName: "sni.example");
+
+        using var document = JsonDocument.Parse(CoreConfigRenderer.Render(node, AppSettings.Defaults, 10808, 10809));
+        var outbound = document.RootElement.GetProperty("outbounds")[0];
+        var user = outbound.GetProperty("settings").GetProperty("vnext")[0].GetProperty("users")[0];
+
+        Assert.Equal("vmess-uuid", user.GetProperty("id").GetString());
+        Assert.Equal(0, user.GetProperty("alterId").GetInt32());
+        Assert.Equal("auto", user.GetProperty("security").GetString());
+        Assert.Equal("ws", outbound.GetProperty("streamSettings").GetProperty("network").GetString());
+        Assert.Equal("/proxy", outbound.GetProperty("streamSettings").GetProperty("wsSettings").GetProperty("path").GetString());
+        Assert.Equal("cdn.example", outbound.GetProperty("streamSettings").GetProperty("wsSettings").GetProperty("headers").GetProperty("Host").GetString());
+        Assert.Equal("sni.example", outbound.GetProperty("streamSettings").GetProperty("tlsSettings").GetProperty("serverName").GetString());
+    }
+
+    [Fact]
+    public void Render_VlessUsesAuthenticatedVnextAndRealitySettings()
+    {
+        var node = new ProxyNode(
+            "1", "VLESS", ProxyProtocol.Vless, "vless.example", 443, "sub", "vless://secret",
+            Credential: "vless-uuid", Encryption: "none", Network: "tcp", Security: "reality",
+            ServerName: "sni.example", Flow: "xtls-rprx-vision", Fingerprint: "chrome",
+            PublicKey: "public-key", ShortId: "short-id");
+
+        using var document = JsonDocument.Parse(CoreConfigRenderer.Render(node, AppSettings.Defaults, 10808, 10809));
+        var outbound = document.RootElement.GetProperty("outbounds")[0];
+        var user = outbound.GetProperty("settings").GetProperty("vnext")[0].GetProperty("users")[0];
+        var reality = outbound.GetProperty("streamSettings").GetProperty("realitySettings");
+
+        Assert.Equal("vless-uuid", user.GetProperty("id").GetString());
+        Assert.Equal("none", user.GetProperty("encryption").GetString());
+        Assert.Equal("xtls-rprx-vision", user.GetProperty("flow").GetString());
+        Assert.Equal("public-key", reality.GetProperty("publicKey").GetString());
+        Assert.Equal("short-id", reality.GetProperty("shortId").GetString());
+        Assert.Equal("chrome", reality.GetProperty("fingerprint").GetString());
+    }
+
+    [Theory]
+    [InlineData(ProxyProtocol.Trojan, "trojan", "password")]
+    [InlineData(ProxyProtocol.Shadowsocks, "shadowsocks", "password")]
+    public void Render_ServerProtocolsUseProtocolSpecificServerShape(
+        ProxyProtocol protocol,
+        string expectedProtocol,
+        string passwordProperty)
+    {
+        var node = new ProxyNode(
+            "1", "Server", protocol, "server.example", 8443, "sub", $"{expectedProtocol}://secret",
+            Credential: "server-password", Encryption: protocol == ProxyProtocol.Shadowsocks ? "aes-256-gcm" : null,
+            Security: protocol == ProxyProtocol.Trojan ? "tls" : null);
+
+        var json = CoreConfigRenderer.Render(node, AppSettings.Defaults, 10808, 10809);
+        using var document = JsonDocument.Parse(json);
+        var outbound = document.RootElement.GetProperty("outbounds")[0];
+        var server = outbound.GetProperty("settings").GetProperty("servers")[0];
+
+        Assert.Equal(expectedProtocol, outbound.GetProperty("protocol").GetString());
+        Assert.Equal("server.example", server.GetProperty("address").GetString());
+        Assert.Equal(8443, server.GetProperty("port").GetInt32());
+        Assert.Equal("server-password", server.GetProperty(passwordProperty).GetString());
+        if (protocol == ProxyProtocol.Shadowsocks)
+        {
+            Assert.Equal("aes-256-gcm", server.GetProperty("method").GetString());
+        }
+
+        Assert.DoesNotContain(node.RawLink, json, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Render_IncludesInboundPortsAndSelectedNodeWithoutRawLink()
     {
         const string rawLink = "vless://user@example.com:443#US";
