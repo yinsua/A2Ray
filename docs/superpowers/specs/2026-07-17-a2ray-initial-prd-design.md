@@ -451,3 +451,14 @@ A2Ray 应提供基础通知和日志，帮助用户理解自动行为。
 11. 开机启动设置可以生效。
 12. 启动时更新订阅设置可以生效。
 
+## 13. MVP 本地验证清单
+
+初版仓库交付前，至少完成以下本地验证：
+
+1. `dotnet format A2Ray.sln --verify-no-changes` 不产生格式变更。
+2. `dotnet build A2Ray.sln` 构建成功。
+3. `dotnet test tests/A2Ray.Core.Tests/A2Ray.Core.Tests.csproj` 测试成功。
+4. `dotnet test tests/A2Ray.App.Tests/A2Ray.App.Tests.csproj` 测试成功。
+5. 确认运行时代理核心路径为 `%APPDATA%\A2Ray\cores\xray.exe`。
+6. 确认运行时配置输出路径为 `%APPDATA%\A2Ray\runtime\config.json`。
+
