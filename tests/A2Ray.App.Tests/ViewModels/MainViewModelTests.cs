@@ -227,6 +227,31 @@ public sealed class MainViewModelTests
     }
 
     [Fact]
+    public async Task ShutdownAsync_WaitsForInFlightConnectBeforeStoppingCore()
+    {
+        var registry = new RecordingRegistry();
+        var coreRunner = new BlockingCoreRunner();
+        using var httpClient = new HttpClient(new ResponseHandler(""));
+        using var trayNotifier = new TrayNotifier();
+        var viewModel = CreateViewModel(CreateStore(), httpClient, coreRunner, registry, trayNotifier);
+        viewModel.LoadState(AppState.Empty with { Nodes = [CreateNode()] });
+
+        var connectTask = ((RelayCommand)viewModel.ConnectCommand).ExecuteAsync();
+        await coreRunner.WaitForStartAsync();
+        var shutdownTask = viewModel.ShutdownAsync(CancellationToken.None);
+        await Task.Delay(50);
+
+        Assert.False(shutdownTask.IsCompleted);
+        Assert.Equal(0, coreRunner.StopCount);
+
+        coreRunner.ReleaseStart();
+        await Task.WhenAll(connectTask, shutdownTask);
+
+        Assert.Equal(1, coreRunner.StartCount);
+        Assert.Equal(1, coreRunner.StopCount);
+    }
+
+    [Fact]
     public async Task ShutdownAsync_DoesNotClearProxyWhenAppDidNotApplyAutoProxy()
     {
         var registry = new RecordingRegistry();
@@ -442,6 +467,32 @@ public sealed class MainViewModelTests
                 Content = new StringContent(_content)
             };
         }
+    }
+
+    private sealed class BlockingCoreRunner : IProxyCoreRunner
+    {
+        private readonly TaskCompletionSource _startEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _releaseStart = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int StartCount { get; private set; }
+        public int StopCount { get; private set; }
+
+        public async Task StartAsync(ProxyNode node, AppSettings settings, CancellationToken cancellationToken)
+        {
+            StartCount++;
+            _startEntered.TrySetResult();
+            await _releaseStart.Task.WaitAsync(cancellationToken);
+        }
+
+        public Task StopAsync(CancellationToken cancellationToken)
+        {
+            StopCount++;
+            return Task.CompletedTask;
+        }
+
+        public Task WaitForStartAsync() => _startEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        public void ReleaseStart() => _releaseStart.TrySetResult();
     }
 
     private sealed class ThrowingHandler : HttpMessageHandler

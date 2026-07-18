@@ -105,26 +105,35 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public async Task ShutdownAsync(CancellationToken cancellationToken)
     {
-        try
-        {
-            if (_appAppliedAutoProxy)
-            {
-                _systemProxyManager.Apply(SystemProxyMode.Clear, httpPort: 10809);
-                _appAppliedAutoProxy = false;
-            }
-        }
-        catch
-        {
-            // Exit cleanup is best-effort.
-        }
+        await _operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
-            await _proxyCoreRunner.StopAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (_appAppliedAutoProxy)
+                {
+                    _systemProxyManager.Apply(SystemProxyMode.Clear, httpPort: 10809);
+                    _appAppliedAutoProxy = false;
+                }
+            }
+            catch
+            {
+                // Exit cleanup is best-effort.
+            }
+
+            try
+            {
+                await _proxyCoreRunner.StopAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Exit cleanup is best-effort.
+            }
         }
-        catch
+        finally
         {
-            // Exit cleanup is best-effort.
+            _operationGate.Release();
         }
     }
 
