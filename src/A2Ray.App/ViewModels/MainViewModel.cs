@@ -2,12 +2,14 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
+using System.Windows.Threading;
 using A2Ray.App.Windows;
 using A2Ray.Core.Persistence;
 using A2Ray.Core.ProxyCore;
 using A2Ray.Core.Routing;
 using A2Ray.Core.Selection;
 using A2Ray.Core.Subscriptions;
+using Application = System.Windows.Application;
 
 namespace A2Ray.App.ViewModels;
 
@@ -21,6 +23,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private readonly SystemProxyManager _systemProxyManager;
     private readonly StartupManager _startupManager;
     private readonly TrayNotifier _trayNotifier;
+    private readonly Dispatcher? _dispatcher;
     private string _statusText = "未连接";
     private string _subscriptionUrl = "";
     private bool _appAppliedAutoProxy;
@@ -39,6 +42,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _systemProxyManager = systemProxyManager;
         _startupManager = startupManager;
         _trayNotifier = trayNotifier;
+        _dispatcher = Application.Current?.Dispatcher;
         RefreshCommand = new RelayCommand(
             RefreshSubscriptionsAsync,
             onError: _ => ReportCommandFailure("订阅更新失败，请稍后重试"));
@@ -64,7 +68,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             }
 
             _subscriptionUrl = value;
-            OnPropertyChanged();
+            RunOnUiThread(() => OnPropertyChanged());
         }
     }
 
@@ -74,7 +78,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         set
         {
             _statusText = value;
-            OnPropertyChanged();
+            RunOnUiThread(() => OnPropertyChanged());
         }
     }
 
@@ -84,22 +88,25 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public void LoadState(AppState state)
     {
         _state = state;
-        Settings.LoadFrom(state.Settings);
-        SubscriptionUrl = state.Subscriptions.FirstOrDefault()?.Url.ToString() ?? "";
-        Nodes.Clear();
-        foreach (var node in state.Nodes.Select(node => NodeRowViewModel.FromNode(node, state.ActiveNodeId)))
+        RunOnUiThread(() =>
         {
-            Nodes.Add(node);
-        }
+            Settings.LoadFrom(state.Settings);
+            Nodes.Clear();
+            foreach (var node in state.Nodes.Select(node => NodeRowViewModel.FromNode(node, state.ActiveNodeId)))
+            {
+                Nodes.Add(node);
+            }
+        });
+        SubscriptionUrl = state.Subscriptions.FirstOrDefault()?.Url.ToString() ?? "";
     }
 
     public async Task InitializeAsync(CancellationToken cancellationToken)
     {
-        var state = await _stateStore.LoadAsync(cancellationToken);
+        var state = await _stateStore.LoadAsync(cancellationToken).ConfigureAwait(false);
         LoadState(state);
         if (_state.Settings.UpdateSubscriptionsOnStart && !string.IsNullOrWhiteSpace(SubscriptionUrl))
         {
-            await RunExclusiveAsync(() => RefreshSubscriptionsCoreAsync(cancellationToken));
+            await RunExclusiveAsync(() => RefreshSubscriptionsCoreAsync(cancellationToken)).ConfigureAwait(false);
         }
     }
 
@@ -139,7 +146,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private async Task RefreshSubscriptionsAsync()
     {
-        await RunExclusiveAsync(() => RefreshSubscriptionsCoreAsync(CancellationToken.None));
+        await RunExclusiveAsync(() => RefreshSubscriptionsCoreAsync(CancellationToken.None)).ConfigureAwait(false);
     }
 
     private async Task RefreshSubscriptionsCoreAsync(CancellationToken cancellationToken)
@@ -166,7 +173,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             LastUpdatedAt: null,
             StatusMessage: "",
             NodeCount: 0);
-        var result = await _subscriptionService.UpdateAsync(subscription, cancellationToken);
+        var result = await _subscriptionService.UpdateAsync(subscription, cancellationToken).ConfigureAwait(false);
         if (!result.Success)
         {
             ReportCommandFailure("订阅更新失败，请稍后重试");
@@ -174,20 +181,20 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
 
         _state = _state with { Subscriptions = [result.Subscription], Nodes = result.Nodes };
-        await _stateStore.SaveAsync(_state, cancellationToken);
+        await _stateStore.SaveAsync(_state, cancellationToken).ConfigureAwait(false);
         LoadState(_state);
         StatusText = $"订阅更新成功：{result.Nodes.Count} 个节点";
     }
 
     private async Task ConnectFirstAvailableNodeAsync()
     {
-        await RunExclusiveAsync(() => ConnectFirstAvailableNodeCoreAsync(CancellationToken.None));
+        await RunExclusiveAsync(() => ConnectFirstAvailableNodeCoreAsync(CancellationToken.None)).ConfigureAwait(false);
     }
 
     private async Task ConnectFirstAvailableNodeCoreAsync(CancellationToken cancellationToken)
     {
         SyncSettingsToState();
-        await _stateStore.SaveAsync(_state, cancellationToken);
+        await _stateStore.SaveAsync(_state, cancellationToken).ConfigureAwait(false);
         _startupManager.SetEnabled(_state.Settings.StartWithWindows);
 
         var candidate = NodeSelector.NextCandidate(_state.Nodes, _state.ActiveNodeId, _state.Settings);
@@ -198,7 +205,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             return;
         }
 
-        await _proxyCoreRunner.StartAsync(candidate, _state.Settings, cancellationToken);
+        await _proxyCoreRunner.StartAsync(candidate, _state.Settings, cancellationToken).ConfigureAwait(false);
         _systemProxyManager.Apply(_state.Settings.SystemProxyMode, httpPort: 10809);
         if (_state.Settings.SystemProxyMode == SystemProxyMode.AutoConfigure)
         {
@@ -210,7 +217,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
 
         _state = _state with { ActiveNodeId = candidate.Id };
-        await _stateStore.SaveAsync(_state, cancellationToken);
+        await _stateStore.SaveAsync(_state, cancellationToken).ConfigureAwait(false);
         LoadState(_state);
         StatusText = $"已连接：{candidate.Name}";
         NotifySafely(StatusText);
@@ -218,14 +225,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private async Task RunExclusiveAsync(Func<Task> operation)
     {
-        if (!await _operationGate.WaitAsync(0))
+        if (!await _operationGate.WaitAsync(0).ConfigureAwait(false))
         {
             return;
         }
 
         try
         {
-            await operation();
+            await operation().ConfigureAwait(false);
         }
         finally
         {
@@ -259,5 +266,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private void OnPropertyChanged([CallerMemberName] string? name = null)
     {
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    }
+
+    private void RunOnUiThread(Action action)
+    {
+        if (_dispatcher is null || _dispatcher.CheckAccess())
+        {
+            action();
+            return;
+        }
+
+        _dispatcher.BeginInvoke(action);
     }
 }
