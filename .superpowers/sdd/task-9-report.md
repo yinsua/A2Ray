@@ -120,3 +120,27 @@ Full core test project:
 ```
 
 Result: Passed - Failed: 0, Passed: 48, Skipped: 0, Total: 48, Duration: 322 ms.
+
+## IP/CIDR Blacklist Resolution Follow-up
+
+- Blacklist routing keeps `AsIs` when every user rule is domain-based.
+- When any blacklist rule is a literal IP address or CIDR, routing now uses `IPOnDemand`, allowing Xray to resolve hostname traffic before evaluating the rendered `ip` rule.
+- Parsed JSON coverage asserts the IP/CIDR strategy, the `ip` fields, and the direct TCP/UDP fallback.
+
+### IP/CIDR Blacklist Resolution Exact Verification Results
+
+Focused ProxyCore tests:
+
+```powershell
+& 'D:\code\A2Ray\.dotnet\dotnet.exe' test tests\A2Ray.Core.Tests\A2Ray.Core.Tests.csproj --filter "FullyQualifiedName~ProxyCore"
+```
+
+Result: Passed - Failed: 0, Passed: 11, Skipped: 0, Total: 11, Duration: 264 ms.
+
+Full core test project:
+
+```powershell
+& 'D:\code\A2Ray\.dotnet\dotnet.exe' test tests\A2Ray.Core.Tests\A2Ray.Core.Tests.csproj
+```
+
+Result: Passed - Failed: 0, Passed: 48, Skipped: 0, Total: 48, Duration: 320 ms.

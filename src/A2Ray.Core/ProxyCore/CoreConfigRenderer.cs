@@ -70,7 +70,7 @@ public static class CoreConfigRenderer
             },
             RouteMode.Blacklist => new
             {
-                domainStrategy = "AsIs",
+                domainStrategy = routing.UserBlacklistRules.Any(IsIpRule) ? "IPOnDemand" : "AsIs",
                 rules = routing.UserBlacklistRules
                     .Select(RenderBlacklistRule)
                     .Append(new Dictionary<string, object?>

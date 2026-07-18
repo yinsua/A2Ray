@@ -117,8 +117,10 @@ public sealed class CoreConfigRendererTests
 
         var json = CoreConfigRenderer.Render(node, settings, socksPort: 10808, httpPort: 10809);
         using var document = JsonDocument.Parse(json);
-        var rules = document.RootElement.GetProperty("routing").GetProperty("rules");
+        var routing = document.RootElement.GetProperty("routing");
+        var rules = routing.GetProperty("rules");
 
+        Assert.Equal("IPOnDemand", routing.GetProperty("domainStrategy").GetString());
         Assert.Equal("full:example.com", rules[0].GetProperty("domain")[0].GetString());
         Assert.False(rules[0].TryGetProperty("ip", out _));
         Assert.Equal("domain:blocked.example", rules[1].GetProperty("domain")[0].GetString());
