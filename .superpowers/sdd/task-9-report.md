@@ -144,3 +144,27 @@ Full core test project:
 ```
 
 Result: Passed - Failed: 0, Passed: 48, Skipped: 0, Total: 48, Duration: 320 ms.
+
+## CIDR Validation Mismatch Follow-up
+
+- `CoreConfigRenderer` now validates every blacklist rule through `BlacklistRule.Parse` before classifying it as an Xray `ip` or `domain` rule.
+- Invalid CIDR rules now throw `ArgumentException` during rendering rather than being emitted into Xray configuration.
+- Added renderer coverage for an out-of-range IPv4 prefix (`1.2.3.4/33`) and a non-numeric prefix (`1.2.3.4/not-a-prefix`).
+
+### CIDR Validation Exact Verification Results
+
+Focused ProxyCore tests:
+
+```powershell
+& 'D:\code\A2Ray\.dotnet\dotnet.exe' test tests\A2Ray.Core.Tests\A2Ray.Core.Tests.csproj --filter "FullyQualifiedName~ProxyCore"
+```
+
+Result: Passed - Failed: 0, Passed: 13, Skipped: 0, Total: 13, Duration: 278 ms.
+
+Full core test project:
+
+```powershell
+& 'D:\code\A2Ray\.dotnet\dotnet.exe' test tests\A2Ray.Core.Tests\A2Ray.Core.Tests.csproj
+```
+
+Result: Passed - Failed: 0, Passed: 50, Skipped: 0, Total: 50, Duration: 243 ms.

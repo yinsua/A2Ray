@@ -134,4 +134,18 @@ public sealed class CoreConfigRendererTests
         Assert.Equal("direct", rules[5].GetProperty("outboundTag").GetString());
         Assert.Equal("tcp,udp", rules[5].GetProperty("network").GetString());
     }
+
+    [Theory]
+    [InlineData("1.2.3.4/33")]
+    [InlineData("1.2.3.4/not-a-prefix")]
+    public void Render_BlacklistRejectsInvalidCidrRules(string invalidRule)
+    {
+        var node = new ProxyNode("1", "US", ProxyProtocol.Vless, "example.com", 443, "sub", "vless://user@example.com:443#US");
+        var settings = AppSettings.Defaults with
+        {
+            Routing = new RoutingOptions(RouteMode.Blacklist, new[] { invalidRule })
+        };
+
+        Assert.Throws<ArgumentException>(() => CoreConfigRenderer.Render(node, settings, socksPort: 10808, httpPort: 10809));
+    }
 }

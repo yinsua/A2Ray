@@ -126,12 +126,13 @@ public static class CoreConfigRenderer
     private static bool IsIpRule(string rule)
     {
         var value = rule.Trim();
+        BlacklistRule.Parse(value);
+
         if (IPAddress.TryParse(value, out _))
         {
             return true;
         }
 
-        var slashIndex = value.LastIndexOf('/');
-        return slashIndex > 0 && IPAddress.TryParse(value[..slashIndex], out _);
+        return value.Contains('/', StringComparison.Ordinal);
     }
 }
