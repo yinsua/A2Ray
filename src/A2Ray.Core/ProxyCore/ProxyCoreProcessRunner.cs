@@ -28,7 +28,7 @@ public sealed class ProxyCoreProcessRunner : IProxyCoreRunner
 
     public async Task StartAsync(ProxyNode node, AppSettings settings, CancellationToken cancellationToken)
     {
-        await StopAsync(cancellationToken);
+        await StopAsync(cancellationToken).ConfigureAwait(false);
         var config = CoreConfigRenderer.Render(node, settings, socksPort: 10808, httpPort: 10809);
         var configDirectory = Path.GetDirectoryName(_configPath);
         if (!string.IsNullOrEmpty(configDirectory))
@@ -36,7 +36,7 @@ public sealed class ProxyCoreProcessRunner : IProxyCoreRunner
             Directory.CreateDirectory(configDirectory);
         }
 
-        await File.WriteAllTextAsync(_configPath, config, cancellationToken);
+        await File.WriteAllTextAsync(_configPath, config, cancellationToken).ConfigureAwait(false);
 
         _process = _startProcess(new ProcessStartInfo
         {
@@ -60,7 +60,7 @@ public sealed class ProxyCoreProcessRunner : IProxyCoreRunner
             process.Kill(entireProcessTree: true);
         }
 
-        await process.WaitForExitAsync(CancellationToken.None);
+        await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
         _process = null;
         process.Dispose();
     }

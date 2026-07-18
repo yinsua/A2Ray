@@ -13,8 +13,8 @@ namespace A2Ray.App;
 public partial class App : Application
 {
     private HttpClient? _httpClient;
-    private IProxyCoreRunner? _proxyCoreRunner;
     private TrayNotifier? _trayNotifier;
+    private MainViewModel? _viewModel;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -24,7 +24,7 @@ public partial class App : Application
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "A2Ray");
         var store = new JsonStateStore(Path.Combine(appData, "state.json"));
-        _proxyCoreRunner = new ProxyCoreProcessRunner(
+        var proxyCoreRunner = new ProxyCoreProcessRunner(
             Path.Combine(appData, "cores", "xray.exe"),
             Path.Combine(appData, "runtime", "config.json"));
         _httpClient = new HttpClient();
@@ -33,10 +33,11 @@ public partial class App : Application
         var viewModel = new MainViewModel(
             store,
             new SubscriptionService(_httpClient),
-            _proxyCoreRunner,
+            proxyCoreRunner,
             new SystemProxyManager(registry),
             new StartupManager(registry),
             _trayNotifier);
+        _viewModel = viewModel;
 
         try
         {
@@ -55,7 +56,10 @@ public partial class App : Application
     {
         try
         {
-            _proxyCoreRunner?.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
+            if (_viewModel is not null)
+            {
+                _viewModel.ShutdownAsync(CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
+            }
         }
         catch
         {

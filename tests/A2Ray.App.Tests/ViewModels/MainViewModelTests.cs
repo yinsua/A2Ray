@@ -13,6 +13,8 @@ namespace A2Ray.App.Tests.ViewModels;
 
 public sealed class MainViewModelTests
 {
+    private const string InternetSettingsKey = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+
     [Fact]
     public async Task InitializeAsync_LoadsPersistedNodesAndSettings()
     {
@@ -38,6 +40,53 @@ public sealed class MainViewModelTests
         Assert.True(viewModel.Settings.StartWithWindows);
         Assert.Equal(RouteMode.Global, viewModel.Settings.RouteMode);
         Assert.Equal("JP", viewModel.Settings.AllowedLocationsText);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_RestoresPersistedSubscriptionUrl()
+    {
+        var store = CreateStore();
+        await store.SaveAsync(
+            AppState.Empty with
+            {
+                Subscriptions =
+                [
+                    new Subscription("sub-1", "默认订阅", new Uri("https://example.com/sub"), null, "", 0)
+                ]
+            },
+            CancellationToken.None);
+        using var httpClient = new HttpClient(new ResponseHandler(""));
+        using var trayNotifier = new TrayNotifier();
+        var viewModel = CreateViewModel(store, httpClient, new RecordingCoreRunner(), new RecordingRegistry(), trayNotifier);
+
+        await viewModel.InitializeAsync(CancellationToken.None);
+
+        Assert.Equal("https://example.com/sub", viewModel.SubscriptionUrl);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_RefreshesSubscriptionsWhenStartupUpdateIsEnabled()
+    {
+        var store = CreateStore();
+        await store.SaveAsync(
+            AppState.Empty with
+            {
+                Settings = AppSettings.Defaults with { UpdateSubscriptionsOnStart = true },
+                Subscriptions =
+                [
+                    new Subscription("sub-1", "默认订阅", new Uri("https://example.com/sub"), null, "", 0)
+                ]
+            },
+            CancellationToken.None);
+        using var httpClient = new HttpClient(new ResponseHandler(CreateNode().RawLink));
+        using var trayNotifier = new TrayNotifier();
+        var viewModel = CreateViewModel(store, httpClient, new RecordingCoreRunner(), new RecordingRegistry(), trayNotifier);
+
+        await viewModel.InitializeAsync(CancellationToken.None);
+
+        Assert.Equal("https://example.com/sub", viewModel.SubscriptionUrl);
+        Assert.Single(viewModel.Nodes);
+        Assert.Contains("订阅更新成功", viewModel.StatusText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -112,6 +161,85 @@ public sealed class MainViewModelTests
         Assert.Equal(coreRunner.Settings.LocationRestrictionEnabled, persisted.Settings.LocationRestrictionEnabled);
         Assert.Equal(coreRunner.Settings.AllowedLocations, persisted.Settings.AllowedLocations);
         Assert.Contains(registry.Writes, write => write.Name == "A2Ray");
+    }
+
+    [Fact]
+    public async Task ConnectCommand_PersistsSettingsAndStartupWhenNoNodeIsEligible()
+    {
+        var store = CreateStore();
+        var coreRunner = new RecordingCoreRunner();
+        var registry = new RecordingRegistry();
+        using var httpClient = new HttpClient(new ResponseHandler(""));
+        using var trayNotifier = new TrayNotifier();
+        var viewModel = CreateViewModel(store, httpClient, coreRunner, registry, trayNotifier);
+        viewModel.Settings.StartWithWindows = true;
+        viewModel.Settings.RouteMode = RouteMode.Global;
+
+        await ((RelayCommand)viewModel.ConnectCommand).ExecuteAsync();
+
+        Assert.Equal(0, coreRunner.StartCount);
+        Assert.Contains("没有符合条件", viewModel.StatusText, StringComparison.Ordinal);
+        Assert.Contains(registry.Writes, write => write.Name == "A2Ray");
+        var persisted = await store.LoadAsync(CancellationToken.None);
+        Assert.True(persisted.Settings.StartWithWindows);
+        Assert.Equal(RouteMode.Global, persisted.Settings.Routing.Mode);
+    }
+
+    [Fact]
+    public async Task RefreshAndConnectCommands_DoNotRunAtTheSameTime()
+    {
+        using var handler = new BlockingHandler(CreateNode().RawLink);
+        using var httpClient = new HttpClient(handler);
+        using var trayNotifier = new TrayNotifier();
+        var coreRunner = new RecordingCoreRunner();
+        var viewModel = CreateViewModel(CreateStore(), httpClient, coreRunner, new RecordingRegistry(), trayNotifier);
+        viewModel.LoadState(AppState.Empty with { Nodes = [CreateNode()] });
+        viewModel.SubscriptionUrl = "https://example.com/sub";
+
+        var refreshTask = ((RelayCommand)viewModel.RefreshCommand).ExecuteAsync();
+        await handler.WaitForRequestAsync();
+        await ((RelayCommand)viewModel.ConnectCommand).ExecuteAsync();
+        handler.Release();
+        await refreshTask;
+
+        Assert.Equal(0, coreRunner.StartCount);
+        Assert.Single(viewModel.Nodes);
+    }
+
+    [Fact]
+    public async Task ShutdownAsync_ClearsAppAppliedAutoProxyAndStopsCore()
+    {
+        var registry = new RecordingRegistry();
+        var coreRunner = new RecordingCoreRunner();
+        using var httpClient = new HttpClient(new ResponseHandler(""));
+        using var trayNotifier = new TrayNotifier();
+        var viewModel = CreateViewModel(CreateStore(), httpClient, coreRunner, registry, trayNotifier);
+        viewModel.LoadState(AppState.Empty with { Nodes = [CreateNode()] });
+
+        await ((RelayCommand)viewModel.ConnectCommand).ExecuteAsync();
+        await viewModel.ShutdownAsync(CancellationToken.None);
+
+        Assert.Equal(1, coreRunner.StopCount);
+        Assert.Contains(registry.Writes, write =>
+            write.SubKey == InternetSettingsKey && write.Name == "ProxyEnable" && Equals(write.Value, 0));
+        Assert.Contains(registry.Deletes, delete =>
+            delete.SubKey == InternetSettingsKey && delete.Name == "ProxyServer");
+    }
+
+    [Fact]
+    public async Task ShutdownAsync_DoesNotClearProxyWhenAppDidNotApplyAutoProxy()
+    {
+        var registry = new RecordingRegistry();
+        var coreRunner = new RecordingCoreRunner();
+        using var httpClient = new HttpClient(new ResponseHandler(""));
+        using var trayNotifier = new TrayNotifier();
+        var viewModel = CreateViewModel(CreateStore(), httpClient, coreRunner, registry, trayNotifier);
+
+        await viewModel.ShutdownAsync(CancellationToken.None);
+
+        Assert.Equal(1, coreRunner.StopCount);
+        Assert.DoesNotContain(registry.Writes, write => write.SubKey == InternetSettingsKey);
+        Assert.DoesNotContain(registry.Deletes, delete => delete.SubKey == InternetSettingsKey);
     }
 
     [Fact]
@@ -217,6 +345,8 @@ public sealed class MainViewModelTests
         }
 
         public AppSettings? Settings { get; private set; }
+        public int StartCount { get; private set; }
+        public int StopCount { get; private set; }
 
         public Task StartAsync(ProxyNode node, AppSettings settings, CancellationToken cancellationToken)
         {
@@ -225,16 +355,22 @@ public sealed class MainViewModelTests
                 return Task.FromException(_startException);
             }
 
+            StartCount++;
             Settings = settings;
             return Task.CompletedTask;
         }
 
-        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken cancellationToken)
+        {
+            StopCount++;
+            return Task.CompletedTask;
+        }
     }
 
     private class RecordingRegistry : IRegistryGateway
     {
         public List<(string SubKey, string Name, object Value)> Writes { get; } = [];
+        public List<(string SubKey, string Name)> Deletes { get; } = [];
 
         public virtual void SetCurrentUserValue(string subKey, string name, object value)
         {
@@ -243,6 +379,7 @@ public sealed class MainViewModelTests
 
         public virtual void DeleteCurrentUserValue(string subKey, string name)
         {
+            Deletes.Add((subKey, name));
         }
     }
 
@@ -276,6 +413,34 @@ public sealed class MainViewModelTests
             {
                 Content = new StringContent(_content)
             });
+        }
+    }
+
+    private sealed class BlockingHandler : HttpMessageHandler
+    {
+        private readonly string _content;
+        private readonly TaskCompletionSource _requestStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public BlockingHandler(string content)
+        {
+            _content = content;
+        }
+
+        public Task WaitForRequestAsync() => _requestStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        public void Release() => _release.TrySetResult();
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            _requestStarted.TrySetResult();
+            await _release.Task.WaitAsync(cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(_content)
+            };
         }
     }
 
