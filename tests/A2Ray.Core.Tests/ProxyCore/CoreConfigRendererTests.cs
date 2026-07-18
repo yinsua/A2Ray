@@ -84,28 +84,52 @@ public sealed class CoreConfigRendererTests
         Assert.Equal("tcp,udp", rules[1].GetProperty("network").GetString());
     }
 
+    [Theory]
+    [InlineData("domain:blocked.example")]
+    [InlineData("full:exact.example")]
+    [InlineData("regexp:^sub\\.example$")]
+    [InlineData("geosite:cn")]
+    public void Render_BlacklistPreservesAdvancedDomainRules(string advancedRule)
+    {
+        var node = new ProxyNode("1", "US", ProxyProtocol.Vless, "example.com", 443, "sub", "vless://user@example.com:443#US");
+        var settings = AppSettings.Defaults with
+        {
+            Routing = new RoutingOptions(RouteMode.Blacklist, new[] { advancedRule })
+        };
+
+        var json = CoreConfigRenderer.Render(node, settings, socksPort: 10808, httpPort: 10809);
+        using var document = JsonDocument.Parse(json);
+        var rule = document.RootElement.GetProperty("routing").GetProperty("rules")[0];
+
+        Assert.Equal(advancedRule, rule.GetProperty("domain")[0].GetString());
+    }
+
     [Fact]
-    public void Render_BlacklistSeparatesDomainAndIpRules()
+    public void Render_BlacklistTranslatesDomainRulesAndSeparatesIpRules()
     {
         var node = new ProxyNode("1", "US", ProxyProtocol.Vless, "example.com", 443, "sub", "vless://user@example.com:443#US");
         var settings = AppSettings.Defaults with
         {
             Routing = new RoutingOptions(
                 RouteMode.Blacklist,
-                new[] { "domain:blocked.example", "*.wild.example", "1.2.3.4", "10.0.0.0/8" })
+                new[] { "example.com", "domain:blocked.example", "*.wild.example", "1.2.3.4", "10.0.0.0/8" })
         };
 
         var json = CoreConfigRenderer.Render(node, settings, socksPort: 10808, httpPort: 10809);
         using var document = JsonDocument.Parse(json);
         var rules = document.RootElement.GetProperty("routing").GetProperty("rules");
 
-        Assert.Equal("domain:blocked.example", rules[0].GetProperty("domain")[0].GetString());
+        Assert.Equal("full:example.com", rules[0].GetProperty("domain")[0].GetString());
         Assert.False(rules[0].TryGetProperty("ip", out _));
-        Assert.Equal("*.wild.example", rules[1].GetProperty("domain")[0].GetString());
+        Assert.Equal("domain:blocked.example", rules[1].GetProperty("domain")[0].GetString());
         Assert.False(rules[1].TryGetProperty("ip", out _));
-        Assert.Equal("1.2.3.4", rules[2].GetProperty("ip")[0].GetString());
-        Assert.False(rules[2].TryGetProperty("domain", out _));
-        Assert.Equal("10.0.0.0/8", rules[3].GetProperty("ip")[0].GetString());
+        Assert.Equal("regexp:^(.+\\.)wild\\.example$", rules[2].GetProperty("domain")[0].GetString());
+        Assert.False(rules[2].TryGetProperty("ip", out _));
+        Assert.Equal("1.2.3.4", rules[3].GetProperty("ip")[0].GetString());
         Assert.False(rules[3].TryGetProperty("domain", out _));
+        Assert.Equal("10.0.0.0/8", rules[4].GetProperty("ip")[0].GetString());
+        Assert.False(rules[4].TryGetProperty("domain", out _));
+        Assert.Equal("direct", rules[5].GetProperty("outboundTag").GetString());
+        Assert.Equal("tcp,udp", rules[5].GetProperty("network").GetString());
     }
 }

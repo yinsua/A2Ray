@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using A2Ray.Core.Nodes;
 using A2Ray.Core.Persistence;
 using A2Ray.Core.Routing;
@@ -99,8 +100,27 @@ public static class CoreConfigRenderer
         {
             ["type"] = "field",
             ["outboundTag"] = "proxy",
-            [field] = new[] { rule }
+            [field] = new[] { field == "ip" ? rule : RenderBlacklistDomainRule(rule) }
         };
+    }
+
+    private static string RenderBlacklistDomainRule(string rule)
+    {
+        if (rule.StartsWith("domain:", StringComparison.Ordinal) ||
+            rule.StartsWith("full:", StringComparison.Ordinal) ||
+            rule.StartsWith("regexp:", StringComparison.Ordinal) ||
+            rule.StartsWith("geosite:", StringComparison.Ordinal))
+        {
+            return rule;
+        }
+
+        if (rule.StartsWith("*.", StringComparison.Ordinal))
+        {
+            var escapedSuffix = string.Join("\\.", rule[2..].Split('.').Select(Regex.Escape));
+            return $"regexp:^(.+\\.){escapedSuffix}$";
+        }
+
+        return $"full:{rule}";
     }
 
     private static bool IsIpRule(string rule)
