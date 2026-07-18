@@ -36,8 +36,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _systemProxyManager = systemProxyManager;
         _startupManager = startupManager;
         _trayNotifier = trayNotifier;
-        RefreshCommand = new RelayCommand(RefreshSubscriptionsAsync);
-        ConnectCommand = new RelayCommand(ConnectFirstAvailableNodeAsync);
+        RefreshCommand = new RelayCommand(
+            RefreshSubscriptionsAsync,
+            onError: _ => ReportCommandFailure("订阅更新失败，请稍后重试"));
+        ConnectCommand = new RelayCommand(
+            ConnectFirstAvailableNodeAsync,
+            onError: _ => ReportCommandFailure("连接失败，请检查核心程序和系统设置"));
+        LoadState(_state);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -63,11 +68,18 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public void LoadState(AppState state)
     {
         _state = state;
+        Settings.LoadFrom(state.Settings);
         Nodes.Clear();
         foreach (var node in state.Nodes.Select(node => NodeRowViewModel.FromNode(node, state.ActiveNodeId)))
         {
             Nodes.Add(node);
         }
+    }
+
+    public async Task InitializeAsync(CancellationToken cancellationToken)
+    {
+        var state = await _stateStore.LoadAsync(cancellationToken);
+        LoadState(state);
     }
 
     private async Task RefreshSubscriptionsAsync()
@@ -78,18 +90,26 @@ public sealed class MainViewModel : INotifyPropertyChanged
             return;
         }
 
+        if (!Uri.TryCreate(SubscriptionUrl, UriKind.Absolute, out var subscriptionUri)
+            || (subscriptionUri.Scheme != Uri.UriSchemeHttp && subscriptionUri.Scheme != Uri.UriSchemeHttps))
+        {
+            StatusText = "订阅链接无效";
+            return;
+        }
+
+        SyncSettingsToState();
+
         var subscription = new Subscription(
             Id: Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(SubscriptionUrl))).ToLowerInvariant(),
             Name: "默认订阅",
-            Url: new Uri(SubscriptionUrl),
+            Url: subscriptionUri,
             LastUpdatedAt: null,
             StatusMessage: "",
             NodeCount: 0);
         var result = await _subscriptionService.UpdateAsync(subscription, CancellationToken.None);
         if (!result.Success)
         {
-            StatusText = $"订阅更新失败：{result.Subscription.StatusMessage}";
-            _trayNotifier.Notify("A2Ray", StatusText);
+            ReportCommandFailure("订阅更新失败，请稍后重试");
             return;
         }
 
@@ -101,11 +121,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private async Task ConnectFirstAvailableNodeAsync()
     {
+        SyncSettingsToState();
         var candidate = NodeSelector.NextCandidate(_state.Nodes, _state.ActiveNodeId, _state.Settings);
         if (candidate is null)
         {
             StatusText = "没有符合条件的节点";
-            _trayNotifier.Notify("A2Ray", StatusText);
+            NotifySafely(StatusText);
             return;
         }
 
@@ -116,7 +137,30 @@ public sealed class MainViewModel : INotifyPropertyChanged
         await _stateStore.SaveAsync(_state, CancellationToken.None);
         LoadState(_state);
         StatusText = $"已连接：{candidate.Name}";
-        _trayNotifier.Notify("A2Ray", StatusText);
+        NotifySafely(StatusText);
+    }
+
+    private void SyncSettingsToState()
+    {
+        _state = _state with { Settings = Settings.ApplyTo(_state.Settings) };
+    }
+
+    private void ReportCommandFailure(string message)
+    {
+        StatusText = message;
+        NotifySafely(message);
+    }
+
+    private void NotifySafely(string message)
+    {
+        try
+        {
+            _trayNotifier.Notify("A2Ray", message);
+        }
+        catch
+        {
+            // Notifications are best-effort and must not crash command execution.
+        }
     }
 
     private void OnPropertyChanged([CallerMemberName] string? name = null)
