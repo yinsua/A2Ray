@@ -2,40 +2,49 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
+using A2Ray.App.Windows;
 using A2Ray.Core.Persistence;
+using A2Ray.Core.ProxyCore;
 using A2Ray.Core.Routing;
+using A2Ray.Core.Selection;
+using A2Ray.Core.Subscriptions;
 
 namespace A2Ray.App.ViewModels;
 
 public sealed class MainViewModel : INotifyPropertyChanged
 {
     private AppState _state = AppState.Empty;
+    private readonly JsonStateStore _stateStore;
+    private readonly SubscriptionService _subscriptionService;
+    private readonly IProxyCoreRunner _proxyCoreRunner;
+    private readonly SystemProxyManager _systemProxyManager;
+    private readonly StartupManager _startupManager;
+    private readonly TrayNotifier _trayNotifier;
     private string _statusText = "未连接";
 
-    public MainViewModel()
+    public MainViewModel(
+        JsonStateStore stateStore,
+        SubscriptionService subscriptionService,
+        IProxyCoreRunner proxyCoreRunner,
+        SystemProxyManager systemProxyManager,
+        StartupManager startupManager,
+        TrayNotifier trayNotifier)
     {
-        RefreshCommand = new RelayCommand(() =>
-        {
-            StatusText = "订阅刷新将在服务接入后执行";
-            return Task.CompletedTask;
-        });
-        ConnectCommand = new RelayCommand(() =>
-        {
-            StatusText = "连接将在代理核心接入后执行";
-            return Task.CompletedTask;
-        });
+        _stateStore = stateStore;
+        _subscriptionService = subscriptionService;
+        _proxyCoreRunner = proxyCoreRunner;
+        _systemProxyManager = systemProxyManager;
+        _startupManager = startupManager;
+        _trayNotifier = trayNotifier;
+        RefreshCommand = new RelayCommand(RefreshSubscriptionsAsync);
+        ConnectCommand = new RelayCommand(ConnectFirstAvailableNodeAsync);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
-
     public ObservableCollection<NodeRowViewModel> Nodes { get; } = [];
-
     public SettingsViewModel Settings { get; } = new();
-
     public Array SystemProxyModes { get; } = Enum.GetValues<SystemProxyMode>();
-
     public Array RouteModes { get; } = Enum.GetValues<RouteMode>();
-
     public string SubscriptionUrl { get; set; } = "";
 
     public string StatusText
@@ -49,7 +58,6 @@ public sealed class MainViewModel : INotifyPropertyChanged
     }
 
     public ICommand RefreshCommand { get; }
-
     public ICommand ConnectCommand { get; }
 
     public void LoadState(AppState state)
@@ -60,6 +68,55 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             Nodes.Add(node);
         }
+    }
+
+    private async Task RefreshSubscriptionsAsync()
+    {
+        if (string.IsNullOrWhiteSpace(SubscriptionUrl))
+        {
+            StatusText = "请输入订阅链接";
+            return;
+        }
+
+        var subscription = new Subscription(
+            Id: Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(SubscriptionUrl))).ToLowerInvariant(),
+            Name: "默认订阅",
+            Url: new Uri(SubscriptionUrl),
+            LastUpdatedAt: null,
+            StatusMessage: "",
+            NodeCount: 0);
+        var result = await _subscriptionService.UpdateAsync(subscription, CancellationToken.None);
+        if (!result.Success)
+        {
+            StatusText = $"订阅更新失败：{result.Subscription.StatusMessage}";
+            _trayNotifier.Notify("A2Ray", StatusText);
+            return;
+        }
+
+        _state = _state with { Subscriptions = [result.Subscription], Nodes = result.Nodes };
+        await _stateStore.SaveAsync(_state, CancellationToken.None);
+        LoadState(_state);
+        StatusText = $"订阅更新成功：{result.Nodes.Count} 个节点";
+    }
+
+    private async Task ConnectFirstAvailableNodeAsync()
+    {
+        var candidate = NodeSelector.NextCandidate(_state.Nodes, _state.ActiveNodeId, _state.Settings);
+        if (candidate is null)
+        {
+            StatusText = "没有符合条件的节点";
+            _trayNotifier.Notify("A2Ray", StatusText);
+            return;
+        }
+
+        await _proxyCoreRunner.StartAsync(candidate, _state.Settings, CancellationToken.None);
+        _systemProxyManager.Apply(_state.Settings.SystemProxyMode, httpPort: 10809);
+        _startupManager.SetEnabled(_state.Settings.StartWithWindows);
+        _state = _state with { ActiveNodeId = candidate.Id };
+        await _stateStore.SaveAsync(_state, CancellationToken.None);
+        LoadState(_state);
+        StatusText = $"已连接：{candidate.Name}";
+        _trayNotifier.Notify("A2Ray", StatusText);
     }
 
     private void OnPropertyChanged([CallerMemberName] string? name = null)
