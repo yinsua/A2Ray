@@ -130,6 +130,14 @@ public static class CoreConfigRenderer
     private static bool IsIpRule(string rule)
     {
         var value = rule.Trim();
+        if (value.StartsWith("domain:", StringComparison.Ordinal) ||
+            value.StartsWith("full:", StringComparison.Ordinal) ||
+            value.StartsWith("regexp:", StringComparison.Ordinal) ||
+            value.StartsWith("geosite:", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
         BlacklistRule.Parse(value);
 
         if (IPAddress.TryParse(value, out _))

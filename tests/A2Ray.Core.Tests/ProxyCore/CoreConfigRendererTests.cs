@@ -105,6 +105,23 @@ public sealed class CoreConfigRendererTests
     }
 
     [Fact]
+    public void Render_BlacklistPreservesRegexpRuleContainingSlash()
+    {
+        const string regexpRule = "regexp:^api/foo$";
+        var node = new ProxyNode("1", "US", ProxyProtocol.Vless, "example.com", 443, "sub", "vless://user@example.com:443#US");
+        var settings = AppSettings.Defaults with
+        {
+            Routing = new RoutingOptions(RouteMode.Blacklist, new[] { regexpRule })
+        };
+
+        var json = CoreConfigRenderer.Render(node, settings, socksPort: 10808, httpPort: 10809);
+        using var document = JsonDocument.Parse(json);
+        var rule = document.RootElement.GetProperty("routing").GetProperty("rules")[0];
+
+        Assert.Equal(regexpRule, rule.GetProperty("domain")[0].GetString());
+    }
+
+    [Fact]
     public void Render_BlacklistTranslatesDomainRulesAndSeparatesIpRules()
     {
         var node = new ProxyNode("1", "US", ProxyProtocol.Vless, "example.com", 443, "sub", "vless://user@example.com:443#US");

@@ -191,3 +191,26 @@ Full core test project:
 ```
 
 Result: Passed - Failed: 0, Passed: 51, Skipped: 0, Total: 51, Duration: 259 ms.
+
+## Task 9 Advanced Regexp Rule Classification Fix
+
+- `CoreConfigRenderer.IsIpRule` now recognizes explicit Xray domain prefixes before CIDR parsing, so slash-containing `domain:`, `full:`, `regexp:`, and `geosite:` rules remain domain rules unchanged after trimming.
+- Added regression coverage for `regexp:^api/foo$`, asserting it renders unchanged under `domain` without throwing.
+
+### Exact Verification Results
+
+Focused ProxyCore tests:
+
+```powershell
+& 'D:\code\A2Ray\.dotnet\dotnet.exe' test tests\A2Ray.Core.Tests\A2Ray.Core.Tests.csproj --no-restore --filter 'FullyQualifiedName~ProxyCore'
+```
+
+Result: Passed - Failed: 0, Passed: 15, Skipped: 0, Total: 15, Duration: 352 ms.
+
+Full core test project:
+
+```powershell
+& 'D:\code\A2Ray\.dotnet\dotnet.exe' test tests\A2Ray.Core.Tests\A2Ray.Core.Tests.csproj --no-restore
+```
+
+Result: Passed - Failed: 0, Passed: 52, Skipped: 0, Total: 52, Duration: 275 ms.
