@@ -46,4 +46,45 @@ public sealed class FailoverCoordinatorTests
 
         Assert.Null(next);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DecideNext_NoCandidateFollowsAutoUpdateSubscriptionsSetting(bool autoUpdateSubscriptions)
+    {
+        var settings = AppSettings.Defaults with
+        {
+            HealthCheck = AppSettings.Defaults.HealthCheck with
+            {
+                AutoUpdateSubscriptionsEnabled = autoUpdateSubscriptions
+            }
+        };
+        var coordinator = new FailoverCoordinator();
+
+        var decision = coordinator.DecideNext([], currentNodeId: null, settings);
+
+        Assert.Null(decision.Candidate);
+        Assert.Equal(autoUpdateSubscriptions, decision.ShouldUpdateSubscriptions);
+    }
+
+    [Fact]
+    public void DecideNext_ValidCandidateDoesNotUpdateSubscriptions()
+    {
+        var candidate = new ProxyNode(
+            "1",
+            "Available",
+            ProxyProtocol.Vless,
+            "available.example",
+            443,
+            "sub",
+            "vless://available",
+            NodeStatus.Unknown,
+            null);
+        var coordinator = new FailoverCoordinator();
+
+        var decision = coordinator.DecideNext([candidate], currentNodeId: null, AppSettings.Defaults);
+
+        Assert.False(decision.ShouldUpdateSubscriptions);
+        Assert.Same(candidate, decision.Candidate);
+    }
 }
