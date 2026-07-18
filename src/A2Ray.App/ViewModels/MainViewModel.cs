@@ -20,6 +20,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private readonly JsonStateStore _stateStore;
     private readonly SubscriptionService _subscriptionService;
     private readonly IProxyCoreRunner _proxyCoreRunner;
+    private readonly RuntimeMonitor _runtimeMonitor;
     private readonly SystemProxyManager _systemProxyManager;
     private readonly StartupManager _startupManager;
     private readonly TrayNotifier _trayNotifier;
@@ -32,6 +33,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         JsonStateStore stateStore,
         SubscriptionService subscriptionService,
         IProxyCoreRunner proxyCoreRunner,
+        RuntimeMonitor runtimeMonitor,
         SystemProxyManager systemProxyManager,
         StartupManager startupManager,
         TrayNotifier trayNotifier)
@@ -39,6 +41,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _stateStore = stateStore;
         _subscriptionService = subscriptionService;
         _proxyCoreRunner = proxyCoreRunner;
+        _runtimeMonitor = runtimeMonitor;
         _systemProxyManager = systemProxyManager;
         _startupManager = startupManager;
         _trayNotifier = trayNotifier;
@@ -84,6 +87,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public ICommand RefreshCommand { get; }
     public ICommand ConnectCommand { get; }
+    public TimeSpan CurrentHealthInterval => _state.Settings.HealthCheck.Interval;
 
     public void LoadState(AppState state)
     {
@@ -104,10 +108,18 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         var state = await _stateStore.LoadAsync(cancellationToken).ConfigureAwait(false);
         LoadState(state);
-        if (_state.Settings.UpdateSubscriptionsOnStart && !string.IsNullOrWhiteSpace(SubscriptionUrl))
+        if (_state.Settings.UpdateSubscriptionsOnStart && _state.Subscriptions.Count > 0)
         {
-            await RunExclusiveAsync(() => RefreshSubscriptionsCoreAsync(cancellationToken)).ConfigureAwait(false);
+            await RunExclusiveAsync(() => RefreshExistingSubscriptionsAsync(
+                    cancellationToken,
+                    _state.Settings.ContinueWithCachedNodesWhenStartupUpdateFails))
+                .ConfigureAwait(false);
         }
+    }
+
+    public async Task RunHealthMonitorOnceAsync(CancellationToken cancellationToken)
+    {
+        await RunExclusiveAsync(() => RunHealthMonitorOnceCoreAsync(cancellationToken)).ConfigureAwait(false);
     }
 
     public async Task ShutdownAsync(CancellationToken cancellationToken)
@@ -184,6 +196,76 @@ public sealed class MainViewModel : INotifyPropertyChanged
         await _stateStore.SaveAsync(_state, cancellationToken).ConfigureAwait(false);
         LoadState(_state);
         StatusText = $"订阅更新成功：{result.Nodes.Count} 个节点";
+    }
+
+    private async Task RunHealthMonitorOnceCoreAsync(CancellationToken cancellationToken)
+    {
+        if (!_state.Settings.HealthCheck.Enabled || string.IsNullOrWhiteSpace(_state.ActiveNodeId))
+        {
+            return;
+        }
+
+        var result = await _runtimeMonitor.RunOnceAsync(_state, cancellationToken).ConfigureAwait(false);
+        if (result.SwitchedNode)
+        {
+            _state = _state with { ActiveNodeId = result.ActiveNodeId };
+            await _stateStore.SaveAsync(_state, cancellationToken).ConfigureAwait(false);
+            LoadState(_state);
+            StatusText = result.Message;
+            NotifySafely(result.Message);
+        }
+
+        if (result.ShouldUpdateSubscriptions)
+        {
+            StatusText = "所有本地节点不可用，正在更新订阅";
+            await RefreshExistingSubscriptionsAsync(cancellationToken, preserveCachedNodesOnFailure: true)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private async Task RefreshExistingSubscriptionsAsync(
+        CancellationToken cancellationToken,
+        bool preserveCachedNodesOnFailure)
+    {
+        if (_state.Subscriptions.Count == 0)
+        {
+            return;
+        }
+
+        var updatedSubscriptions = new List<Subscription>();
+        var updatedNodes = new List<A2Ray.Core.Nodes.ProxyNode>();
+
+        foreach (var subscription in _state.Subscriptions)
+        {
+            var result = await _subscriptionService.UpdateAsync(subscription, cancellationToken).ConfigureAwait(false);
+            updatedSubscriptions.Add(result.Subscription);
+            if (result.Success)
+            {
+                updatedNodes.AddRange(result.Nodes);
+            }
+        }
+
+        if (updatedNodes.Count == 0 && !preserveCachedNodesOnFailure)
+        {
+            return;
+        }
+
+        _state = _state with
+        {
+            Subscriptions = updatedSubscriptions,
+            Nodes = updatedNodes.Count > 0 ? updatedNodes : _state.Nodes
+        };
+        await _stateStore.SaveAsync(_state, cancellationToken).ConfigureAwait(false);
+        LoadState(_state);
+
+        if (updatedNodes.Count > 0)
+        {
+            StatusText = $"订阅更新成功：{updatedNodes.Count} 个节点";
+        }
+        else
+        {
+            StatusText = "订阅更新失败，继续使用缓存节点";
+        }
     }
 
     private async Task ConnectFirstAvailableNodeAsync()

@@ -2,10 +2,12 @@ using System.Net;
 using A2Ray.App.ViewModels;
 using A2Ray.App.Windows;
 using A2Ray.Core.Geo;
+using A2Ray.Core.Health;
 using A2Ray.Core.Nodes;
 using A2Ray.Core.Persistence;
 using A2Ray.Core.ProxyCore;
 using A2Ray.Core.Routing;
+using A2Ray.Core.Selection;
 using A2Ray.Core.Subscriptions;
 using Xunit;
 
@@ -87,6 +89,63 @@ public sealed class MainViewModelTests
         Assert.Equal("https://example.com/sub", viewModel.SubscriptionUrl);
         Assert.Single(viewModel.Nodes);
         Assert.Contains("订阅更新成功", viewModel.StatusText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_KeepsCachedNodesWhenStartupUpdateFailsAndFallbackEnabled()
+    {
+        var store = CreateStore();
+        var cachedNode = CreateNode();
+        await store.SaveAsync(
+            AppState.Empty with
+            {
+                Settings = AppSettings.Defaults with { UpdateSubscriptionsOnStart = true },
+                Subscriptions =
+                [
+                    new Subscription("sub-1", "默认订阅", new Uri("https://example.com/sub"), null, "", 0)
+                ],
+                Nodes = [cachedNode]
+            },
+            CancellationToken.None);
+        using var httpClient = new HttpClient(new ThrowingHandler(new HttpRequestException("token=secret")));
+        using var trayNotifier = new TrayNotifier();
+        var viewModel = CreateViewModel(store, httpClient, new RecordingCoreRunner(), new RecordingRegistry(), trayNotifier);
+
+        await viewModel.InitializeAsync(CancellationToken.None);
+
+        Assert.Single(viewModel.Nodes);
+        Assert.Equal("node-1", viewModel.Nodes[0].Id);
+        Assert.Contains("缓存", viewModel.StatusText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_DoesNotRewriteStateWhenStartupUpdateFailsAndFallbackDisabled()
+    {
+        var store = CreateStore();
+        await store.SaveAsync(
+            AppState.Empty with
+            {
+                Settings = AppSettings.Defaults with
+                {
+                    UpdateSubscriptionsOnStart = true,
+                    ContinueWithCachedNodesWhenStartupUpdateFails = false
+                },
+                Subscriptions =
+                [
+                    new Subscription("sub-1", "默认订阅", new Uri("https://example.com/sub"), null, "old", 1)
+                ],
+                Nodes = [CreateNode()]
+            },
+            CancellationToken.None);
+        using var httpClient = new HttpClient(new ThrowingHandler(new HttpRequestException("token=secret")));
+        using var trayNotifier = new TrayNotifier();
+        var viewModel = CreateViewModel(store, httpClient, new RecordingCoreRunner(), new RecordingRegistry(), trayNotifier);
+
+        await viewModel.InitializeAsync(CancellationToken.None);
+
+        var persisted = await store.LoadAsync(CancellationToken.None);
+        Assert.Equal("old", persisted.Subscriptions[0].StatusMessage);
+        Assert.Single(viewModel.Nodes);
     }
 
     [Fact]
@@ -268,6 +327,98 @@ public sealed class MainViewModelTests
     }
 
     [Fact]
+    public async Task RunHealthMonitorOnceAsync_SwitchesAndPersistsActiveNode()
+    {
+        var store = CreateStore();
+        var node1 = CreateNode("node-1", "Bad");
+        var node2 = CreateNode("node-2", "Good");
+        var state = AppState.Empty with { Nodes = [node1, node2], ActiveNodeId = "node-1" };
+        await store.SaveAsync(state, CancellationToken.None);
+        var coreRunner = new RecordingCoreRunner();
+        using var httpClient = new HttpClient(new ResponseHandler(""));
+        using var trayNotifier = new TrayNotifier();
+        var viewModel = CreateViewModel(
+            store,
+            httpClient,
+            coreRunner,
+            new RecordingRegistry(),
+            trayNotifier,
+            new FakeProbe(false));
+        await viewModel.InitializeAsync(CancellationToken.None);
+
+        await viewModel.RunHealthMonitorOnceAsync(CancellationToken.None);
+
+        Assert.Equal("node-2", coreRunner.StartedNodeId);
+        var persisted = await store.LoadAsync(CancellationToken.None);
+        Assert.Equal("node-2", persisted.ActiveNodeId);
+    }
+
+    [Fact]
+    public async Task RunHealthMonitorOnceAsync_RefreshesSubscriptionsWhenAllNodesFail()
+    {
+        var store = CreateStore();
+        await store.SaveAsync(
+            AppState.Empty with
+            {
+                Settings = AppSettings.Defaults with
+                {
+                    HealthCheck = AppSettings.Defaults.HealthCheck with { AutoUpdateSubscriptionsEnabled = true }
+                },
+                Subscriptions =
+                [
+                    new Subscription("sub-1", "默认订阅", new Uri("https://example.com/sub"), null, "", 0)
+                ],
+                Nodes = [CreateNode("node-1", "Bad", NodeStatus.Unavailable)],
+                ActiveNodeId = "node-1"
+            },
+            CancellationToken.None);
+        using var httpClient = new HttpClient(new ResponseHandler(CreateNode("node-2", "Updated").RawLink));
+        using var trayNotifier = new TrayNotifier();
+        var viewModel = CreateViewModel(
+            store,
+            httpClient,
+            new RecordingCoreRunner(),
+            new RecordingRegistry(),
+            trayNotifier,
+            new FakeProbe(false));
+        await viewModel.InitializeAsync(CancellationToken.None);
+
+        await viewModel.RunHealthMonitorOnceAsync(CancellationToken.None);
+
+        var persisted = await store.LoadAsync(CancellationToken.None);
+        Assert.Single(persisted.Nodes);
+        Assert.Contains("订阅更新成功", viewModel.StatusText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RunHealthMonitorOnceAsync_NoOpsWhenDisabled()
+    {
+        var store = CreateStore();
+        await store.SaveAsync(
+            AppState.Empty with
+            {
+                Settings = AppSettings.Defaults with
+                {
+                    HealthCheck = AppSettings.Defaults.HealthCheck with { Enabled = false }
+                },
+                Nodes = [CreateNode()],
+                ActiveNodeId = "node-1"
+            },
+            CancellationToken.None);
+        var coreRunner = new RecordingCoreRunner();
+        using var httpClient = new HttpClient(new ResponseHandler(""));
+        using var trayNotifier = new TrayNotifier();
+        var probe = new FakeProbe(false);
+        var viewModel = CreateViewModel(store, httpClient, coreRunner, new RecordingRegistry(), trayNotifier, probe);
+        await viewModel.InitializeAsync(CancellationToken.None);
+
+        await viewModel.RunHealthMonitorOnceAsync(CancellationToken.None);
+
+        Assert.Equal(0, probe.CallCount);
+        Assert.Equal(0, coreRunner.StartCount);
+    }
+
+    [Fact]
     public async Task ConnectCommand_MissingCore_SetsSafeStatus()
     {
         var coreRunner = new RecordingCoreRunner(new FileNotFoundException("C:\\secret\\xray.exe"));
@@ -323,12 +474,17 @@ public sealed class MainViewModelTests
         HttpClient httpClient,
         IProxyCoreRunner coreRunner,
         IRegistryGateway registry,
-        TrayNotifier trayNotifier)
+        TrayNotifier trayNotifier,
+        IHealthProbe? healthProbe = null)
     {
         return new MainViewModel(
             store,
             new SubscriptionService(httpClient),
             coreRunner,
+            new RuntimeMonitor(
+                new HealthCheckService(healthProbe ?? new FakeProbe(true)),
+                new FailoverCoordinator(),
+                coreRunner),
             new SystemProxyManager(registry),
             new StartupManager(registry, () => "A2Ray.exe"),
             trayNotifier);
@@ -346,17 +502,20 @@ public sealed class MainViewModelTests
         return path;
     }
 
-    private static ProxyNode CreateNode()
+    private static ProxyNode CreateNode(
+        string id = "node-1",
+        string name = "Test node",
+        NodeStatus status = NodeStatus.Available)
     {
         return new ProxyNode(
-            "node-1",
-            "Test node",
+            id,
+            name,
             ProxyProtocol.Vless,
             "example.com",
             443,
             "sub-1",
-            "vless://user-secret@example.com:443",
-            NodeStatus.Available,
+            $"vless://user-secret-{id}@example.com:443#{name}",
+            status,
             new GeoLocation("US", "California", null));
     }
 
@@ -370,6 +529,7 @@ public sealed class MainViewModelTests
         }
 
         public AppSettings? Settings { get; private set; }
+        public string? StartedNodeId { get; private set; }
         public int StartCount { get; private set; }
         public int StopCount { get; private set; }
 
@@ -381,6 +541,7 @@ public sealed class MainViewModelTests
             }
 
             StartCount++;
+            StartedNodeId = node.Id;
             Settings = settings;
             return Task.CompletedTask;
         }
@@ -405,6 +566,24 @@ public sealed class MainViewModelTests
         public virtual void DeleteCurrentUserValue(string subKey, string name)
         {
             Deletes.Add((subKey, name));
+        }
+    }
+
+    private sealed class FakeProbe : IHealthProbe
+    {
+        private readonly bool _available;
+
+        public FakeProbe(bool available)
+        {
+            _available = available;
+        }
+
+        public int CallCount { get; private set; }
+
+        public Task<HealthCheckResult> CheckAsync(Uri target, TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            CallCount++;
+            return Task.FromResult(new HealthCheckResult(_available, target, _available ? "OK" : "Failed"));
         }
     }
 

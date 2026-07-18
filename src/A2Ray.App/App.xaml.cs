@@ -3,8 +3,10 @@ using System.Net.Http;
 using System.Windows;
 using A2Ray.App.ViewModels;
 using A2Ray.App.Windows;
+using A2Ray.Core.Health;
 using A2Ray.Core.Persistence;
 using A2Ray.Core.ProxyCore;
+using A2Ray.Core.Selection;
 using A2Ray.Core.Subscriptions;
 using Application = System.Windows.Application;
 
@@ -15,6 +17,7 @@ public partial class App : Application
     private HttpClient? _httpClient;
     private TrayNotifier? _trayNotifier;
     private MainViewModel? _viewModel;
+    private System.Windows.Threading.DispatcherTimer? _healthTimer;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -30,10 +33,15 @@ public partial class App : Application
         _httpClient = new HttpClient();
         _trayNotifier = new TrayNotifier();
         var registry = new RegistryGateway();
+        var runtimeMonitor = new RuntimeMonitor(
+            new HealthCheckService(new HttpHealthProbe(_httpClient)),
+            new FailoverCoordinator(),
+            proxyCoreRunner);
         var viewModel = new MainViewModel(
             store,
             new SubscriptionService(_httpClient),
             proxyCoreRunner,
+            runtimeMonitor,
             new SystemProxyManager(registry),
             new StartupManager(registry),
             _trayNotifier);
@@ -50,12 +58,29 @@ public partial class App : Application
 
         var window = new MainWindow(viewModel);
         window.Show();
+        _healthTimer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = viewModel.CurrentHealthInterval
+        };
+        _healthTimer.Tick += async (_, _) =>
+        {
+            try
+            {
+                await viewModel.RunHealthMonitorOnceAsync(CancellationToken.None);
+            }
+            catch
+            {
+                viewModel.StatusText = "健康检查失败，请稍后重试";
+            }
+        };
+        _healthTimer.Start();
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
         try
         {
+            _healthTimer?.Stop();
             if (_viewModel is not null)
             {
                 _viewModel.ShutdownAsync(CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
@@ -86,6 +111,39 @@ public partial class App : Application
             }
 
             base.OnExit(e);
+        }
+    }
+
+    private sealed class HttpHealthProbe : IHealthProbe
+    {
+        private readonly HttpClient _httpClient;
+
+        public HttpHealthProbe(HttpClient httpClient)
+        {
+            _httpClient = httpClient;
+        }
+
+        public async Task<HealthCheckResult> CheckAsync(
+            Uri target,
+            TimeSpan timeout,
+            CancellationToken cancellationToken)
+        {
+            using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutSource.CancelAfter(timeout);
+
+            try
+            {
+                using var response = await _httpClient.GetAsync(target, timeoutSource.Token).ConfigureAwait(false);
+                return new HealthCheckResult(response.IsSuccessStatusCode, target, response.IsSuccessStatusCode ? "OK" : "HTTP failed");
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return new HealthCheckResult(false, target, "Timed out");
+            }
+            catch (HttpRequestException)
+            {
+                return new HealthCheckResult(false, target, "Request failed");
+            }
         }
     }
 }
